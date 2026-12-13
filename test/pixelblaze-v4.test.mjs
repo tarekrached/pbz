@@ -1,0 +1,79 @@
+// PBZ-PLAN.md Chunk 31 (D2, D5): the v4 paths of Pixelblaze driven through
+// the real protocol.mjs with an injected fake socket, for what the fake
+// connection in device-state.test.mjs cannot show: that a missing chunk ack
+// closes the connection, and that the firmware version is read from getConfig.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Pixelblaze } from '../lib/pixelblaze.mjs';
+import { normalizeMap } from '../lib/map.mjs';
+
+class FakeWS {
+  constructor(url) {
+    this.url = url;
+    this.sent = [];
+    this.closed = false;
+    this.readyState = 0;
+    queueMicrotask(() => { this.readyState = 1; this.onopen?.(); });
+  }
+  send(data) { this.sent.push(data); }
+  close() { this.readyState = 3; this.closed = true; this.onclose?.(); }
+  deliver(data) { this.onmessage?.({ data }); }
+}
+
+async function withFakeSocket(fn) {
+  const real = globalThis.WebSocket;
+  const socks = [];
+  globalThis.WebSocket = class extends FakeWS { constructor(u) { super(u); socks.push(this); } };
+  try { return await fn(() => socks.at(-1), socks); } finally { globalThis.WebSocket = real; }
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const failed = (p) => p.then(() => null, (e) => e);
+const jsonSent = (ws) => ws.sent.filter(d => typeof d === 'string').map(d => JSON.parse(d));
+const binSent = (ws) => ws.sent.filter(d => typeof d !== 'string');
+const V4 = { major: 4, minor: 0, v4: true, ver: '4.0' };
+
+test('v4 run: a missing chunk ack fails, quarantines the connection, and the late ack cannot leak', async () => {
+  await withFakeSocket(async (sock, socks) => {
+    const pb = new Pixelblaze('fake-host');
+    pb._tooling = { format: 3 };
+    pb._firmware = V4;
+    pb._chunkAckMs = 100;
+    pb.compile = async () => ({ program: { format: 3, exports: [] }, bytecode: Buffer.alloc(10, 1), format: 3 });
+    const running = failed(pb.run('src'));
+    await sleep(20);
+    sock().deliver('{"ack":1}'); // setCode
+    const e = await running;
+    assert.match(e.message, /^no ack for chunk 1 of 1 \(frame type 3\)/);
+    assert.equal(e.device.state, 'maybe-paused');
+    const old = socks[0];
+    assert.equal(old.readyState, 3, 'quarantined: closed before the error reached the caller');
+    assert.equal(binSent(old).length, 1);
+    old.deliver('{"ack":1}'); // the late ack, on the dead socket
+    // The next call reconnects instead of reusing the quarantined socket.
+    const p = pb.ping();
+    await sleep(20);
+    assert.equal(socks.length, 2);
+    sock().deliver('{"ack":1}');
+    assert.equal(typeof await p, 'number');
+    pb.close();
+  });
+});
+
+test('v4 setMap: the firmware comes from getConfig, and the type-8 frame is gated', async () => {
+  await withFakeSocket(async (sock) => {
+    const pb = new Pixelblaze('fake-host');
+    pb._tooling = { format: 3, normalizeMap };
+    pb._chunkAckMs = 100;
+    const setting = failed(pb.setMap('[[0,0],[1,1]]'));
+    await sleep(20);
+    sock().deliver('{"name":"spare","pixelCount":2,"mapperFit":0,"ver":"4.0"}');
+    const e = await setting;
+    assert.equal(pb._firmware.v4, true, 'read from the getConfig setMap already makes');
+    assert.match(e.message, /^no ack for chunk 1 of 1 \(frame type 8\)/);
+    assert.equal(binSent(sock())[0][0], 8);
+    assert.equal(sock().readyState, 3, 'quarantined');
+    assert.ok(!jsonSent(sock()).some(m => 'savePixelMap' in m), 'nothing after the unacked map frame');
+  });
+});
+

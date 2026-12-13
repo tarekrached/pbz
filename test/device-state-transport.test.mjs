@@ -35,7 +35,8 @@ async function withFakeSocket(fn) {
 
 function stubbedPb() {
   const pb = new Pixelblaze('fake-host');
-  pb._tooling = { compile: () => ({}), lz: (s) => Buffer.from(s, 'utf8'), lzDecompress: () => '', normalizeMap: () => [] };
+  pb._tooling = { format: 2, compile: () => ({}), lz: (s) => Buffer.from(s, 'utf8'), lzDecompress: () => '', normalizeMap: () => [] };
+  pb._firmware = { major: 3, minor: 67, v4: false, ver: '3.67' };
   pb.compile = async () => ({ program: { exports: {} }, bytecode: Buffer.from([1, 2, 3, 4]) });
   return pb;
 }

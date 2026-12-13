@@ -34,7 +34,16 @@ const previewFrame = () => { const b = Buffer.alloc(1 + PREVIEW_W * 3); b[0] = 5
  * 'resume', 'putSourceCode', 'activate'. `throwOn` makes a SEND throw the way a
  * dead connection does since Chunk 29, before any byte leaves the machine.
  */
-function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdCompletion = false, framesThrow = false, dieOnWait = 0 } = {}) {
+//
+// `v4` switches the fake to firmware v4's send path (Chunk 31): binary sends go
+// through sendBinaryGated, which acks chunk by chunk, and a v3-only send on it
+// (or a v4-only one without it) fails the test. `chunkAckLost` names the type-1
+// chunk whose ack never comes (a number, or 'last'); `saveResult` is what the
+// device says about the save: true, false, 'later' (on a frame after the last
+// ack) or 'never'. `early` records a resume sent before setControls' ack was
+// claimed, which v4 must never do.
+function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdCompletion = false, framesThrow = false, dieOnWait = 0,
+  v4 = false, chunkAckLost = null, saveResult = true } = {}) {
   const held = new Set(suppress);
   const inbox = [];
   let seq = 0;
@@ -43,9 +52,15 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
   // Sequenced, and mark()/waitText honour it: the watermark is the mechanism
   // the whole invariant rests on, and a fake that ignores it cannot catch a
   // wait that claims an ack queued before its own command.
-  const emit = (what, frame) => { if (!held.has(what)) inbox.push({ seq: ++seq, frame }); };
+  const emit = (what, frame) => { if (!held.has(what)) inbox.push({ seq: ++seq, frame, what }); };
+  const take = (match, after) => {
+    const i = inbox.findIndex(e => e.seq > after && match(e.frame));
+    return i < 0 ? null : inbox.splice(i, 1)[0].frame; // null == timed out
+  };
   return {
     sent: [],
+    gated: [],
+    early: false,
     stale: () => emit('stale', ACK), // an ack left over from an earlier command
     mark: () => seq,
     dead: () => null,
@@ -56,10 +71,34 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
       this.sent.push(msg);
       if ('setCode' in msg) emit('setCode', ACK);
       else if ('setControls' in msg) emit('setControls', ACK);
-      else if (msg.pause === false) emit('resume', ACK);
-      else if ('activeProgramId' in msg) emit('activate', '{"activeProgram":{"name":"X","activeProgramId":"abc"}}');
+      else if (msg.pause === false) {
+        if (v4 && inbox.some(e => e.what === 'setControls')) this.early = true;
+        emit('resume', ACK);
+      } else if ('activeProgramId' in msg) emit('activate', '{"activeProgram":{"name":"X","activeProgramId":"abc"}}');
     },
+    async sendBinaryGated(blob, type, { onChunkSent } = {}) {
+      if (!v4) throw new Error('fake: a v3 device was sent a v4 gated transfer');
+      this.gated.push(type);
+      if (throwOn === 'putSourceCode' && type === 1) throw new Error('websocket: connection died');
+      const n = Math.ceil(blob.length / CHUNK_BYTES);
+      const lost = chunkAckLost === 'last' ? n : chunkAckLost;
+      const acks = [];
+      for (let k = 1; k <= n; k++) {
+        onChunkSent?.(k, n);
+        if (type === 1 && k === lost) {
+          const err = new Error(`no ack for chunk ${k} of ${n} (frame type 1) within 15s — the device may not have taken it`);
+          err.sent = k;
+          throw err;
+        }
+        const last = type === 1 && k === n;
+        acks.push(last && (saveResult === true || saveResult === false) ? `{"ack":1,"saveProgramSourceFile":${saveResult}}` : ACK);
+      }
+      if (type === 1 && saveResult === 'later') emit('saveResult', '{"saveProgramSourceFile":true}');
+      return acks;
+    },
+    async waitTextHeld(match, ms, after = -1) { return take(match, after); },
     sendBytecode(blob, type) {
+      if (v4) throw new Error('fake: a v4 device was sent an ungated binary transfer');
       if (throwOn === 'putSourceCode' && type === 1) throw new Error('websocket: connection died');
       if (type !== 1) return;
       // ONE ACK PER FRAME, derived from the real blob, with only the last
@@ -76,8 +115,7 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
       if (dieOnWait && ++waits === dieOnWait) {
         throw new Error('websocket: device at fake-host:81 closed the connection mid-exchange (code 1006) — see "Device etiquette & recovery"');
       }
-      const i = inbox.findIndex(e => e.seq > after && e.frame.startsWith(prefix));
-      return i < 0 ? null : inbox.splice(i, 1)[0].frame; // null == timed out
+      return take(typeof prefix === 'function' ? prefix : (f) => f.startsWith(prefix), after);
     },
     async collectFrames() {
       if (framesThrow) throw new Error('websocket: connection died');
@@ -86,11 +124,13 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
   };
 }
 
-function pbWith(conn, { compileThrows = false } = {}) {
+function pbWith(conn, { compileThrows = false, v4 = false } = {}) {
   const pb = new Pixelblaze('fake-host');
   // Seeding _tooling short-circuits loadTooling's HTTP fetch, so no captured
-  // web UI is needed (the fixture is deliberately not committed).
-  pb._tooling = { compile: () => ({}), lz: (s) => Buffer.from(s, 'utf8'), lzDecompress: () => '', normalizeMap: () => [] };
+  // web UI is needed (the fixture is deliberately not committed). Seeding the
+  // firmware short-circuits the getConfig() read the fake never answers.
+  pb._tooling = { format: v4 ? 3 : 2, compile: () => ({}), lz: (s) => Buffer.from(s, 'utf8'), lzDecompress: () => '', normalizeMap: () => [] };
+  pb._firmware = v4 ? { major: 4, minor: 0, v4: true, ver: '4.0' } : { major: 3, minor: 67, v4: false, ver: '3.67' };
   pb.compile = async () => {
     if (compileThrows) throw new Error('compile: syntax error at line 3');
     return { program: { exports: {} }, bytecode: Buffer.from([1, 2, 3, 4]) };
@@ -488,4 +528,116 @@ test('save: zero frames with the device reporting fps 0 blames the wall', async 
   assert.equal(e.device.state, 'maybe-paused');
   assert.match(e.message, /may be sitting frozen/);
   assert.doesNotMatch(e.message, /concurrent read/);
+});
+
+// ---- Chunk 31: firmware v4 ----------------------------------------------
+// Same state cursor, v4 send path: binary sends wait chunk by chunk, the resume
+// waits for setControls' ack, the save's result is read by key, and activation
+// carries save:true. The v3 tests above run with the fake in v3 mode, where a
+// gated send fails the test, so they also prove v3 sends exactly as before.
+
+const v4Conn = (o = {}) => fakeConn({ v4: true, ...o });
+const v4Pb = (conn) => pbWith(conn, { v4: true });
+
+test('v4 save: happy path gates every binary send, holds the resume, and activates with save:true', async () => {
+  const conn = v4Conn();
+  const res = await v4Pb(conn).save('src', 'Sweep');
+  assert.equal(res.frames, 150);
+  assert.deepEqual(conn.gated, [3, 1], 'bytecode and the record both go through the gated send');
+  assert.equal(conn.early, false, 'the resume must wait for setControls\' ack on v4');
+  const order = conn.sent.map(m => Object.keys(m).join('+'));
+  assert.deepEqual(order, ['pause+setCode', 'setControls', 'pause', 'activeProgramId+save']);
+  assert.deepEqual(conn.sent.at(-1), { activeProgramId: stableId('Sweep'), save: true });
+});
+
+test('v3 save: the activation frame carries no save key', async () => {
+  const conn = fakeConn();
+  await pbWith(conn).save('src', 'Sweep');
+  assert.deepEqual(conn.sent.at(-1), { activeProgramId: stableId('Sweep') });
+  assert.deepEqual(conn.gated, []);
+});
+
+test('v4 save: a withheld setControls ack never sends the resume and stays maybe-paused', async () => {
+  const conn = v4Conn({ suppress: ['setControls'] });
+  const e = await failed(v4Pb(conn).save('src', 'Sweep'));
+  assert.equal(e.device.state, 'maybe-paused');
+  assert.match(e.message, /save: setControls/);
+  assert.ok(!conn.sent.some(m => m.pause === false), 'no resume without the setControls ack');
+});
+
+for (const [label, lost] of [['chunk 1 of several', 1], ['the last chunk', 'last']]) {
+  test(`v4 save: a missing ack on ${label} leaves maybe-saved, and never claims nothing reached flash`, async () => {
+    const conn = v4Conn({ chunkAckLost: lost });
+    // A record of several chunks: lz here is the identity, so a long source
+    // makes a long blob (the thumbnail adds to it).
+    const e = await failed(v4Pb(conn).save('x'.repeat(CHUNK_BYTES * 2), 'Sweep'));
+    assert.equal(e.device.state, 'maybe-saved');
+    const [, k, n] = /no ack for chunk (\d+) of (\d+)/.exec(e.message).map(Number);
+    assert.ok(n >= 3);
+    assert.equal(k, lost === 'last' ? n : 1);
+    assert.match(e.message, /may or may not have landed/);
+    assert.match(e.message, /retrying is safe/);
+    assert.doesNotMatch(e.message, /commits nothing/, 'a v3 measurement; not claimed on v4');
+    assert.doesNotMatch(e.message, /nothing reached flash/);
+    assert.doesNotMatch(e.message, /IS saved/);
+  });
+}
+
+test('v4 save: saveProgramSourceFile:false is a refused save, reported as running-unsaved', async () => {
+  const e = await failed(v4Pb(v4Conn({ saveResult: false })).save('src', 'Sweep'));
+  assert.equal(e.device.state, 'running-unsaved');
+  assert.match(e.message, /reported that the save failed \(saveProgramSourceFile: false\)/);
+  assert.match(e.message, /nothing reached flash/);
+  assert.doesNotMatch(e.message, /IS saved/);
+});
+
+test('v4 save: a result that arrives on a frame after the last ack still counts', async () => {
+  const conn = v4Conn({ saveResult: 'later' });
+  const res = await v4Pb(conn).save('src', 'Sweep');
+  assert.equal(res.id, stableId('Sweep'));
+});
+
+test('v4 save: no result at all is not a success', async () => {
+  const e = await failed(v4Pb(v4Conn({ saveResult: 'never' })).save('src', 'Sweep'));
+  assert.equal(e.device.state, 'maybe-saved');
+  assert.match(e.message, /never reported the save's result/);
+});
+
+test('v4 save: a withheld activate reports it IS saved, without v3\'s boot-pointer claim', async () => {
+  const e = await failed(v4Pb(v4Conn({ suppress: ['activate'] })).save('src', 'Sweep'));
+  assert.equal(e.device.state, 'saved-maybe-inactive');
+  assert.match(e.message, /IS saved to the device/);
+  assert.doesNotMatch(e.message, /saved most recently/, 'measured on v3 only');
+  assert.match(e.message, /`pbz activate --host='fake-host' '[A-Za-z0-9]+'` settles it/);
+});
+
+test('v4 run: gated bytecode, resume after setControls\' ack, happy path annotates nothing', async () => {
+  const conn = v4Conn();
+  const res = await v4Pb(conn).run('src');
+  assert.ok(res.bytecode);
+  assert.deepEqual(conn.gated, [3]);
+  assert.equal(conn.early, false);
+});
+
+test('v4 run: a lost resume ack still fails loudly', async () => {
+  const e = await failed(v4Pb(v4Conn({ suppress: ['resume'] })).run('src'));
+  assert.equal(e.device.state, 'maybe-paused');
+});
+
+test('save/run refuse before sending when the firmware and the page disagree on the format', async () => {
+  for (const [fw, format, what] of [
+    [{ major: 4, minor: 0, v4: true, ver: '4.0' }, 2, 'save'],
+    // A device that reports no version reads as v3; a v4 page behind it is caught here.
+    [{ major: 3, minor: 0, v4: false, ver: null }, 3, 'run'],
+  ]) {
+    const conn = fakeConn({ v4: fw.v4 });
+    const pb = pbWith(conn);
+    pb._firmware = fw;
+    pb._tooling.format = format;
+    const e = await failed(what === 'save' ? pb.save('src', 'Sweep') : pb.run('src'));
+    assert.match(e.message, new RegExp(`^${what}: the device reports firmware .* format-${fw.v4 ? 3 : 2} patterns, but its web UI built format-${format} tooling`));
+    assert.match(e.message, /Nothing was sent/);
+    assert.equal(e.device, undefined);
+    assert.deepEqual(conn.sent, []);
+  }
 });
