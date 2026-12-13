@@ -110,8 +110,8 @@
       the firmware has no GC/format endpoint, but GC runs as a side effect of writes
       and deletes give it something reclaimable, so backup -> delete -> restore gives
       GC a clean reclaim window on a still-healthy board. It NEVER touches `.gz` web-app
-      files, `config*.json`, `pixelmap.*`, or `obconf.dat` — only `/p/*` (patterns) and
-      `/l/*` (the playlist), and only paths already present in the fresh backup it just
+      files, `config*.json`, `pixelmap.*`, or `obconf.dat` — only `/p/*` and `/x/*`
+      (patterns, v3 and v4) and `/l/*` (the playlist), and only paths already present in the fresh backup it just
       took and decode-verified. It refuses (without deleting anything) if a one-shot
       health-check write is already slow — a board that grinding may not survive the
       delete phase, and that's triage, not defrag. Side effect: it leaves the freshest

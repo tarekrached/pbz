@@ -143,7 +143,7 @@ test('defaultBackupName falls back to "unknown" when chipId is nullish', () => {
 });
 
 // PBZ-PLAN.md Chunk 28 (`defrag`) — classifyForDefrag is the safety property:
-// default-deny by construction (only /p/* and /l/*, minus .gz), never an
+// default-deny by construction (only /p/*, /x/* and /l/*, minus .gz), never an
 // enumerated blocklist. Every case below is a plain {input -> deletable|kept}
 // assertion.
 
@@ -206,6 +206,21 @@ test('classifyForDefrag: uppercase prefix (/P/foo) does not match — prefix mat
 
 test('classifyForDefrag: /pfoo (no slash after "p") is a collision, not a prefix match — kept', () => {
   assert.deepEqual(classifyForDefrag(['/pfoo']), { deletable: [], kept: ['/pfoo'] });
+});
+
+test('classifyForDefrag: v4 /x/<id> pattern and /x/<id>.c controls are deletable', () => {
+  assert.deepEqual(classifyForDefrag(['/x/abc123', '/x/abc123.c', 'x/def456']),
+    { deletable: ['/x/abc123', '/x/abc123.c', '/x/def456'], kept: [] });
+});
+
+test('classifyForDefrag: a v4 board\'s leftover /p/ files classify as before, beside its /x/ ones', () => {
+  assert.deepEqual(classifyForDefrag(['/p/old', '/x/new', '/config.json']),
+    { deletable: ['/p/old', '/x/new'], kept: ['/config.json'] });
+});
+
+test('classifyForDefrag: the /x/ prefix gets the same guards (.gz, case, traversal, collision)', () => {
+  assert.deepEqual(classifyForDefrag(['/x/thumb.gz', '/X/foo', '/x/../config.json', '/xfoo', '//x/foo']),
+    { deletable: [], kept: ['/x/thumb.gz', '/X/foo', '/x/../config.json', '/xfoo', '//x/foo'] });
 });
 
 test('classifyForDefrag: empty input -> empty everything', () => {
