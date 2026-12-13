@@ -4,15 +4,17 @@
 // uses (`npm run fixture`), mirroring Chunk 1's approach — no LAN needed since
 // the extraction is deterministic given the same html. Unlike the golden bytes,
 // these assert normalization BEHAVIOR rather than a byte snapshot, so any
-// captured firmware will do.
+// captured v3 firmware will do.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeNormalizeMap } from '../lib/compiler.mjs';
 import { evalMapSource, buildPixelMapFrame } from '../lib/map.mjs';
-import { loadWebUI, CAPTURE_HINT } from './fixtures.mjs';
+import { loadWebUI, captureHintFor } from './fixtures.mjs';
 
-const ui = loadWebUI();
-const skip = ui ? false : CAPTURE_HINT;
+// makeNormalizeMap scrapes the v3 page; v4 has no such function (pbz carries
+// its own, tested against this one in tooling-v4.test.mjs). Pin to v3.
+const ui = loadWebUI('3');
+const skip = ui ? false : captureHintFor('3.x');
 const html = ui?.html;
 
 test('evalMapSource: raw JSON coordinate array', () => {

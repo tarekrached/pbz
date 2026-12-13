@@ -23,16 +23,27 @@ export const PINNED_FIRMWARE = 'v3.67';
 // still be treated as a mismatch and skip — which is exactly what happened.
 export const normalizeVersion = (v) => String(v).replace(/^v/, '');
 
-// Newest captured ui-<ver>.html.gz, or null if none has been captured yet.
-export function loadWebUI() {
+// A fixture's firmware version, from its file name: `ui-` and an optional `v`
+// stripped. Sorting on the raw name put ui-v3.67 after ui-4.0 ('v' > '4'), so
+// a v4 capture would have been "newest" or not depending on how the v3 one
+// happened to be named.
+const fileVersion = (name) => normalizeVersion(name.slice(3, -'.html.gz'.length));
+
+// Newest captured ui-<ver>.html.gz, or null if there is none. `want` narrows it
+// to one firmware line: '3.67' is that exact version, '4' is the newest 4.x.
+// Tests that only mean something against one firmware must ask for it, or
+// capturing a newer one silently skips them.
+export function loadWebUI(want) {
   let names;
   try { names = readdirSync(dir); } catch { return null; }
+  const w = want == null ? null : normalizeVersion(want);
   const hits = names.filter(n => /^ui-.+\.html\.gz$/.test(n))
-    .sort((a, b) => normalizeVersion(a).localeCompare(normalizeVersion(b), undefined, { numeric: true }));
+    .filter(n => w === null || fileVersion(n) === w || fileVersion(n).startsWith(w + '.'))
+    .sort((a, b) => fileVersion(a).localeCompare(fileVersion(b), undefined, { numeric: true }));
   if (!hits.length) return null;
   const file = hits[hits.length - 1];
-  const html = zlib.gunzipSync(readFileSync(path.join(dir, file))).toString('utf8').replace(/^﻿/, '');
-  return { html, version: file.slice(3, -'.html.gz'.length), file };
+  const html = zlib.gunzipSync(readFileSync(path.join(dir, file))).toString('utf8').replace(/^\uFEFF/, '');
+  return { html, version: fileVersion(file), file };
 }
 
 export const CAPTURE_HINT =
@@ -42,3 +53,8 @@ export const CAPTURE_HINT =
 export function readFixture(name) {
   return readFileSync(path.join(dir, name), 'utf8');
 }
+
+// The same, for a test that needs one firmware line in particular.
+export const captureHintFor = (want) =>
+  `no firmware ${want} web UI fixture in test/fixtures — capture one with \`npm run fixture\` against a board on ${want} ` +
+  '(it is not committed: the web UI is the device vendor\'s copyrighted code)';

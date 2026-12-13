@@ -7,21 +7,21 @@
 // copy of the pre-refactor functions).
 //
 // The compiler ships INSIDE the web UI, so its output is firmware-specific:
-// these snapshots only mean anything against PINNED_FIRMWARE. A fixture from
-// any other version skips rather than reporting a drift that isn't one.
+// these snapshots only mean anything against PINNED_FIRMWARE, so the test loads
+// that version's fixture and skips when it is absent rather than reporting a
+// drift that isn't one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeCompiler, makeLZ } from '../lib/compiler.mjs';
 import { buildBytecode, buildPBP, stableId, prettyName } from '../lib/pbp.mjs';
-import { loadWebUI, readFixture, PINNED_FIRMWARE, CAPTURE_HINT, normalizeVersion } from './fixtures.mjs';
+import { loadWebUI, readFixture, PINNED_FIRMWARE, captureHintFor } from './fixtures.mjs';
 
 const golden = JSON.parse(readFixture('golden.json'));
 const source = readFixture('_fixture.js');
-const ui = loadWebUI();
-const skip = !ui ? CAPTURE_HINT
-  : normalizeVersion(ui.version) !== normalizeVersion(PINNED_FIRMWARE)
-    ? `golden bytes are pinned to firmware ${PINNED_FIRMWARE}; captured fixture is ${ui.version}`
-    : false;
+// Asks for the pinned version by name: a newer capture sitting next to it (a
+// v4 one, say) must not make this skip.
+const ui = loadWebUI(PINNED_FIRMWARE);
+const skip = ui ? false : captureHintFor(PINNED_FIRMWARE);
 const html = ui?.html;
 
 test('compile + buildBytecode + buildPBP produce golden bytes (byte-for-byte)', { skip }, () => {
