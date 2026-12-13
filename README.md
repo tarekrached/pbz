@@ -12,6 +12,7 @@ pbz save patterns/sweep.js       # persist it, with a real preview thumbnail
 I built this for a 170-pixel WRGB ring on some LED strips at home, because I
 wanted to keep patterns in git and iterate from a text editor instead of a
 browser tab. It grew a lot of edges. It is not affiliated with ElectroMage.
+Discussion and questions: the [pbz thread on the ElectroMage forum](https://forum.electromage.com/t/pbz-an-unofficial-cli-js-library-for-pixelblaze-headless-pattern-compiling/4742).
 
 ## How it works (the interesting part)
 
