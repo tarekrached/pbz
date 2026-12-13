@@ -52,6 +52,7 @@ protects — done); all are buildable before the sensor board lands (~week of 20
 - [x] **28 — `defrag`: OTA deep clean** (M — do after 25+26; they are its go/no-go gate)
 - [x] **29 — connection death is an event, not a timeout** (S — 2026-08-16, post-publish item 1)
 - [x] **30 — a failed `save()` says what it left on the device** (S — 2026-08-16, post-publish item 8)
+- [ ] **31 — firmware v4 support, v3 keeps working** (L — 2026-12-13, after the v4 evaluation)
 
 Suggested order by value: **0, 1, 2, 11, 4, 3, 7, 5, 6, 12, 13, 8, 9, 10.**
 Remaining, by value: **20, 14, 15 done**; **16 implemented but unverified** (`seq time` still
@@ -1489,6 +1490,253 @@ reads `fps 0.00` exactly as `maybe-paused` claims.
 
 
 ---
+
+### Chunk 31 — firmware v4 support (v3 keeps working)
+
+Pixelblaze firmware v4.0 (December 2026) changes three things pbz depends on, and leaves the rest
+of the wire alone. Measured on a v4.0 board: `info`, `config [--check]`, `list`, `set`, `setvars`,
+`brightness`, `limit`, `seq`, `playlist`, `map get`, `power`, `backup`, `reboot` and `ping` work
+unchanged. What breaks:
+
+1. **The web UI is a new single-page app.** It carries one self-contained compiler in a
+   `<script id="compiler">` block whose `window.compile(src)` returns the finished bytecode. The
+   v3 scrape anchors (`,varWatcherPoller`, `var v=String.fromCharCode,`, `function normalizeMap(`)
+   are gone, so `compile`, `run`, `save`, `import`, `export` and `map set` fail with "web UI end
+   marker not found". LZString is still in the page, as a bundled CommonJS module. The map
+   normalization is still there with the same math, under a minified name.
+2. **Pattern records move**: `/x/<id>` (and `/x/<id>.c` for controls), record version 3 (same
+   36-byte header layout, version word 3, v4-native bytecode); v3 uses `/p/<id>`, version 2.
+   Saves still go over ws binary frames (type 1, id + record), and the device still picks the
+   path. v4 drops a binary chunk that arrives before the previous one is acked.
+3. **`activeProgramId` persists across a reboot only with `"save": true`** (the v4 web UI always
+   sends it; v3 persists without it).
+
+Also new on v4: extra binary frame types pushed on connect (9, 11, 12, 13, 14). The flash itself
+converts nothing: the `/p/` records stay on flash but are invisible until restored or converted
+(the v4 web UI has a "Convert your patterns" button), and `config.json`/`config2.json`'s
+`lastProgramPath` still points at the `/p/` file, so the board boots dark.
+
+Reference: pixelblaze-client's v4 support (Ben Hencke, pixelblaze-client #39, commit f9c6fc9 and
+its CHANGELOG "Unreleased" section). Follow its approach; pbz is MIT, so write the code, don't
+port it line by line.
+
+**Who relies on this and how.** A person with a board on v3 who upgrades it later: every pbz
+command must keep working on v3 exactly as today, and work on v4 after the flash. The upgrade
+itself goes through `pbz backup` on v3, flash, then `pbz restore --prune` of that backup on v4,
+which must convert the patterns and leave the board booting the same pattern. Nothing may report
+success over a pattern that did not land (Chunk 30's invariant holds on v4).
+
+#### Decisions (settled; don't re-litigate)
+
+- **D1 Tooling is chosen by the page, not by a version number.** `loadTooling()` fetches the page
+  as today. If it contains `<script id="compiler">`, build the v4 tooling; otherwise the v3
+  tooling, through the existing code, byte-for-byte unchanged in behaviour. The tooling object
+  gains `format: 2 | 3` (the record version that firmware stores) and one internal
+  `compileToBytes(src) -> Buffer` (v3: `buildBytecode(compile(src))`; v4: `Buffer.from(bytes)`),
+  used by both `compile()` and restore conversion. Format detection is a separate cheap step
+  (fetch + marker check) that builds nothing, so callers that only need the format (restore)
+  never run a scrape. `compile` stays device-free apart from the page fetch.
+- **D2 Ws-side behaviour is chosen by the device's `ver`** (from `getConfig()`, parsed as integer
+  major.minor with an optional suffix, e.g. "3.67", "4.0h"), read once and cached on the
+  instance, seedable the way `_tooling` is (tests). A missing or unparseable `ver` is treated as
+  v3, and the tooling cross-check below catches a v4 page. It decides ack-gated binary sends (D5)
+  and `activate`'s `save` key (D6). Read it before the first send or `mark()`; in `activate()`
+  before `t0`, so the latency watchdog does not time it (on v3 `activate` now costs one extra
+  `getConfig` round trip on a fresh instance; say so in the README's latency note if relevant).
+  `save()` and `run()` cross-check it against `tooling.format` and throw before sending anything
+  when they disagree.
+- **D3 v4 compile.** Run the `<script id="compiler">` body in a `node:vm` context that has
+  `TextEncoder`/`TextDecoder` (Node's) and a `window` object. `window.compile(src)` always
+  returns both keys: `{program: {bytes, exports: [{name, kind, index}], lines, exportLocations,
+  phasorCount}, error: null}` on success, `{program: null, error: {message, line, column}}` on
+  failure; it can also throw. Test `error !== null` (not `'error' in r`); map failures to the
+  existing `Pixelblaze compile error: … at line L col C` message; `bytes` is a Uint8Array from the
+  vm realm, so `Buffer.from` it. `compile()` keeps returning `{program, bytecode}` and gains
+  `format` (2 or 3). The public `Program` type becomes a union keyed on `format`: format 2 is
+  today's `{compiled, exports:[{address,name}]}`; format 3 is `{exports:[{name, kind, index}]}`
+  (declare only observed fields). Update `test/types/consumer.ts` (it reads `compiled.compiled`)
+  and the CLI `compile` summary (`pbz.mjs` prints opcode counts; for format 3 print bytes and the
+  control names from `exports`).
+- **D4 v4 LZString is extracted from the page**: locate the bundled module that defines
+  `compressToUint8Array`, brace-match its wrapper, run it in `node:vm` with a stub `module`/
+  `exports`, take the object. Same `makeLZ`/`makeLZDecompress` contract. Test: on a corpus of
+  sources (ASCII, multi-byte UTF-8, empty, large), v4-extracted output is byte-identical to
+  v3-extracted output and round-trips. Fallback only if extraction proves unworkable: a
+  pbz-written compress/decompress-Uint8Array pair held to the same byte-identity test against the
+  v3-extracted LZString. Say which one landed and why.
+- **D5 v4 binary sends wait for each chunk's ack** (pbz's existing 1280-byte chunks, which Ben's
+  client also uses on v4): send chunk i, wait for the next `{"ack"` after it, up to 15 s (a flash
+  write can take 10), then send i+1. Used for every binary send on v4: code (type 3), save
+  (type 1), pixel map (type 8). On v3 the send path is unchanged.
+  - **Idle timer.** `IDLE_CLOSE_MS` is 10 s and only re-armed by calls, so a single 15 s wait would
+    get the socket closed under it by pbz itself, mid-transfer (the README's wedge hazard). The
+    gated send re-arms the idle timer before each chunk and keeps re-arming it while it waits, the
+    way `collectChunks` does with `onProgress`. Test with a small injected `idleMs` and an ack
+    that arrives after `idleMs` but inside the ack timeout.
+  - **Progress, for honesty.** The gated send reports how many chunks are on the socket (an
+    `onChunkSent(i, n)` callback or `err.sent`). `save()` sets `maybe-saved` as soon as any type-1
+    chunk is on the socket: "a partial transfer commits nothing" was measured on v3 only. A
+    missing ack on chunk 1 of 3 and on the last chunk both leave `maybe-saved` on v4, and neither
+    message says nothing reached flash.
+  - **Errors.** A transport death keeps protocol.mjs's own error (Chunk 29). Only a genuine
+    timeout (the wait resolving null) gets the new "no ack for chunk i of N" message. On a missing
+    chunk ack, close/quarantine the connection (the `_awaitAckOrQuarantine` pattern) so a late
+    ack cannot satisfy the next wait on a reused instance.
+  - **The save marker.** On v4, parse the ack frames and find `saveProgramSourceFile` by key; it
+    carries `true` or `false`. `true` → `saved-maybe-inactive`; `false` → the device refused the
+    save (`running-unsaved`, say so). If the last chunk's ack lacks the key, wait (bounded) for a
+    later frame that carries it, as Ben's client does. v3's `frame.includes(...)` check stays as
+    it is on v3.
+  - **One frame at a time on v4.** The v4 web UI holds `{pause:false}` until `setControls` is
+    acked. On v4, `run()`/`save()` send `pause:false` after the `setControls` ack, which gives the
+    resume its own ack. v3 keeps sending the pair back to back.
+  - **Messages measured on v3.** The `DEVICE_LEFT` texts for `maybe-saved` ("A partial transfer
+    commits nothing") and `saved-maybe-inactive` ("a reboot boots whichever pattern was saved most
+    recently") are v3 measurements. On v4, hedge them or measure them in step 9 and say what v4
+    does.
+- **D6 `activate` persists on v4; v3 is unchanged.** On v4 it sends `{activeProgramId, save:
+  true}`, which is what the v4 web UI sends and what makes the choice survive a reboot. On v3 the
+  frame is unchanged (no `save` key); per Chunk 30's measurements, v3's boot pointer follows the
+  most recently saved pattern and a later `activate` does not stick, so the README must not claim
+  v3 `activate` persists. `save()`'s own activation step does the same per firmware. No new CLI
+  flag and no new library option.
+- **D7 `defrag` covers `/x/` and never converts.** `isEligibleForDefrag` accepts `/p/`, `/x/` and
+  `/l/` on any firmware (a v3 board has no `/x/` files; a v4 board's leftover `/p/` files go
+  through delete-and-restore unchanged, as they are in the backup). Defrag's own restore calls
+  `restoreBackup(file, {convert: false})`: no page fetch, every file written as-is. Otherwise a v4
+  board with unpaired `/p/` leftovers (the normal post-flash state) would get a conversion on the
+  board defrag treats as sick, and either fail after the delete loop (with a recovery command that
+  fails the same way) or surface the leftovers as "extra" patterns. Test that defrag's restore
+  never fetches `/index.html.gz`.
+- **D8 v4 map normalization is pbz's own function** in `lib/map.mjs` (`normalizeMap(raw, fit)` →
+  `{pixelMap, dimensions}`), the same math both firmwares ship: per-dimension min/max, a
+  dimension with no range goes to 0.5, fit 1 ("Contain") scales by the dimension's range over the
+  largest range and centres, `Math.round(65535 * v)`, a bare number is a 1D point. v4 tooling
+  uses it; v3 keeps the extracted `normalizeMap`. Test: equal to the v3-extracted function on a
+  corpus (1D, 2D, 3D, a zero-range dimension, mixed point lengths, fit 0 and 1). The type-8 frame
+  layout is unchanged (`[2, dims, byteLength]` header + Uint16LE), confirmed in the v4 page.
+- **D9 `restore` converts across firmware formats** (the `restore` verb only; defrag passes
+  `convert: false`, D7). The logic is a pure planner in `lib/backup.mjs`:
+  `planRestore(files, {format, compileToBytes, lzDecompress}) -> {writes, converted, failures}`,
+  so "zero writes on failure" follows from the structure and is testable without HTTP mocking
+  (the repo has none).
+  - **Format detection.** When the backup holds pattern records (`/p/<id>`, `/x/<id>`, 17-char
+    ids), fetch the page and check the marker only (D1). Build compiler and LZString lazily, and
+    only when a foreign, unpaired record exists, so a same-format restore never depends on a
+    scrape. Restore stays pure HTTP: no ws, so it still works while the ws server is wedged.
+    Assert `restoreBackup` never calls `_getConn`.
+  - **Classify first, then move.** Classify every record before handling any `.c` file (backup
+    key order follows `/list`, where `<id>.c` can precede `<id>`). A record of the other format
+    whose id has no native-format copy in the backup is converted: `parsePBP` (version must be 2
+    or 3, section ranges checked, like the v4 page's own parser), decompress the sources section
+    with LZString, `JSON.parse`, compile `main` with the device's compiler, then rebuild with a
+    raw-section builder (name, jpeg, new bytecode, the ORIGINAL compressed sources bytes, so
+    `blockly` and any other keys survive byte-identical) under the target prefix and version. Its
+    `.c` moves with it. A foreign record whose id also has a native copy is written as-is (a
+    hidden leftover, not converted over the real one).
+  - **Boot pointer.** In every `config*.json` that has `lastProgramPath` (both `config.json` and
+    `config2.json` carry it), rewrite the prefix to the target's whenever the id it names exists
+    in native format in the written set (converted or already native).
+  - **Prune.** Prune's keep-list is the set of paths actually written (after conversion and the
+    `.c` move), not the backup's keys. Otherwise `restore --prune` deletes the patterns it just
+    converted and keeps the old `/p/` files. Test: a converted restore with prune keeps `/x/X` and
+    `/x/X.c` and prunes `/p/X` and `/p/X.c`.
+  - **Transient storage.** Overwrite-then-prune holds old and new records at once (v4 records are
+    larger). When converting with `--prune`, delete each replaced foreign original right before
+    writing its replacement (every one of them is in the backup already). Without `--prune`,
+    document that the foreign originals stay on flash.
+  - **Failures.** Any record that fails to convert stops the restore before the first write; the
+    error lists name and id for every failure and points at the v4 web UI's "Convert your
+    patterns" as a per-pattern alternative. The CLI prints how many patterns were converted and
+    from which format.
+  - Same-format restores write exactly what they write today. Out: Ben's "<3.70 playlist names a
+    missing pattern" refusal (pre-existing, not a v4 matter; a known gap).
+- **D10 Unknown binary frame types are ignored**: they must never satisfy a wait for another
+  type, and must not stall `collectChunks`. Add a test with types 9 and 11–14 interleaved.
+- **D11 Fixtures stay uncommitted.** `test/fixtures/ui-*.html.gz` is gitignored (vendor code);
+  that does not change. The loader gains a way to load a specific version (v3 golden tests keep
+  pinning v3.67; v4 tests load the newest `ui-4.*`), so adding a v4 fixture does not silently
+  skip the v3 golden tests. Parse the version from the file name after stripping `ui-` and an
+  optional `v` (today `normalizeVersion` runs on names that start `ui-`, so `ui-v3.67` sorts after
+  `ui-4.0`). `map.test.mjs` (v3-only `makeNormalizeMap`) pins to v3. v4 tests skip with a reason
+  when no v4 fixture is present. `npm run fixture` works against a v4 board unchanged.
+
+#### Steps (in order; commit after each green step, subject `pbz: Chunk 31 — <what>`)
+
+1. **Fixtures and loader** (D11). The worktree has no fixtures (gitignored): copy the v3 ones in
+   from the main checkout, and capture a v4 one (see the kickoff). Fix the loader. Tests: the v3
+   golden and map tests RUN (not skip) with v3 and v4 fixtures both present; the report shows
+   they ran.
+2. **v4 tooling** (D1, D3, D4, D8): `lib/compiler.mjs` page detection, v4 compiler, v4 LZString,
+   native `normalizeMap` in `lib/map.mjs`; `tooling.format`, `compileToBytes`. Tests: v4 compile
+   of `test/fixtures/_fixture.js` and inline sources succeeds; a syntax error maps to the
+   line/column message; LZ byte-identity and round-trip; normalizeMap equivalence; v3 tooling
+   output unchanged (golden). (`examples/` holds no patterns.)
+3. **Records** (D9's building blocks): `buildPBP(..., {version})` (default 2, so v3 bytes are
+   unchanged), a raw-section builder, and `parsePBP(buf)` → `{version, name, jpeg, bytecode,
+   sourcesBytes}` in `lib/pbp.mjs`. Tests: round-trip for versions 2 and 3; a v2 golden `.pbp`
+   still matches byte-for-byte; a sources blob containing `blockly` survives byte-identical; bad
+   version or out-of-range section rejected.
+4. **Firmware version + ack-gated sends** (D2, D5, D10): version parse/cache, gated binary send in
+   `lib/protocol.mjs`, wired into `run`, `save`, `setMap` on v4 only. The Chunk 30 fake in
+   `test/device-state.test.mjs` has no `format`, never answers `getConfig`, and has a synchronous
+   `sendBytecode`: seed the version and format, and give the fake a v4 mode that acks each chunk,
+   so the existing 48 tests keep passing on v3 and gain v4 variants where the behaviour differs.
+   Tests: v4 waits for each ack before the next chunk; idle-timer re-arm; missing ack on chunk 1
+   and on the last chunk both give `maybe-saved`; `saveProgramSourceFile:false` gives
+   `running-unsaved`; v3 sends exactly as before; unknown frame types ignored.
+5. **activate + save persistence** (D6). Tests: the frame sent on v3 and on v4.
+6. **defrag `/x/`** (D7). Tests: classifier cases.
+7. **restore conversion** (D9) through `planRestore`. Tests: a v2 backup planned onto format-3
+   tooling and the reverse (with the fixtures; skip without), id/name/jpeg/sources bytes
+   preserved, `.c` moved (with the `.c` key first), `lastProgramPath` rewritten in both config
+   files, a native+foreign pair not clobbered, one bad record gives zero writes and names every
+   failure, prune keep-list from `writes`, defrag's `convert:false` path fetches no page, and
+   `restoreBackup` never opens a ws.
+8. **CLI, types, README.** CLI `compile` summary for format 3; restore's conversion line.
+   `lib/pixelblaze.d.mts` + `test/types/consumer.ts` for every changed public signature or
+   result shape (`compile`'s `format`, anything else touched). README: a "Firmware v4" section
+   (what changed, that the flash hides patterns rather than converting them, the upgrade path
+   `backup` → flash → `restore --prune`, the web UI's Convert button as the alternative, activate
+   persistence on v4 and not on v3),
+   defrag's `/x/`, Known gaps ("Wire formats verified against" now names v4.0; the <3.70 playlist
+   gap; anything else found).
+9. **Live check on a v4 board** (see the kickoff for which board and the rules), one batched
+   script over one connection: compile, run, save a small test pattern (capture the raw text of
+   the final chunk's ack), export, import it back, delete it, activate a pattern then reboot and
+   confirm it is still active, `map get --coords`, `map set` with the board's current map text
+   (idempotent), then `defrag --yes`. Fix what it finds, with a test for each fix where one can be
+   written offline. The converted `restore --prune` of a v3 backup, and a v3 regression pass, are
+   verified live in a later stage (rollback to v3 and re-upgrade, run by the orchestrator's live
+   stage, not this step).
+
+#### Required behaviour (done means)
+
+- `npm test` green with and without fixtures present (fixture-dependent tests skip with a reason
+  when absent); `npm run typecheck` green (or reported as not run, with why).
+- On v4.0: `compile`, `run`, `save`, `import`, `export`, `map set`, `activate` (persists across a
+  reboot), `defrag`, and `restore --prune` of a v3 backup (converted, same pattern count, boots
+  the pattern the backup's `lastProgramPath` names) work. Step 9 covers all but the restore,
+  which the live stage after review covers.
+- On v3: every command behaves as on `main` (offline: golden bytes unchanged and the v3 fake-socket
+  tests; live: a run/save/activate/export pass in the live stage).
+- No command reports success over a pattern or map that did not land on either firmware.
+
+#### Budget (a direction, not a cap)
+
+Production ~450–650 lines (compiler/tooling ~120, protocol gated send with idle re-arm and
+progress ~80, pixelblaze.mjs version/activate/save marker/restore wiring ~150, `planRestore` ~90,
+map ~30, pbp ~40, CLI ~25, d.mts ~40), tests ~450–650, README ~70.
+
+#### Out of scope
+
+New v4 features (power, palettes, OSC, DMX, remotes, inputs, `/os`), firmware flashing from pbz,
+the <3.70 playlist refusal, changing v3 chunk sizes or v3 ack handling, any change to how
+`backup` captures files, Home Assistant, anything outside this repo.
+
+#### Where the executor stops
+
+All steps committed on branch `v4-support`; nothing pushed, no PR. Then report.
 
 ## Appendix — verified wire formats (firmware v3.67)
 
