@@ -12,7 +12,7 @@
 // drift that isn't one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeCompiler, makeLZ } from '../lib/compiler.mjs';
+import { makeCompiler, makeLZ, makeTooling } from '../lib/compiler.mjs';
 import { buildBytecode, buildPBP, stableId, prettyName } from '../lib/pbp.mjs';
 import { loadWebUI, readFixture, PINNED_FIRMWARE, captureHintFor } from './fixtures.mjs';
 
@@ -40,6 +40,19 @@ test('compile + buildBytecode + buildPBP produce golden bytes (byte-for-byte)', 
   assert.equal(name, golden.name);
   const pbp = buildPBP(name, source, bytecode, lz, Buffer.alloc(0));
   assert.equal(pbp.toString('hex'), golden.pbpHex, '.pbp wire format drifted from golden snapshot');
+});
+
+test('the v3 tooling object (what Pixelblaze#compile uses) produces the same golden bytes', { skip }, () => {
+  // Chunk 31 routes compile() through makeTooling; on a v3 page that must be
+  // the extraction above with nothing added to the bytes.
+  const t = makeTooling(html);
+  assert.equal(t.format, 2);
+  const { program, bytecode } = t.build(source);
+  assert.equal(program.format, 2);
+  assert.equal(bytecode.toString('hex'), golden.bytecodeHex);
+  assert.equal(t.compileToBytes(source).toString('hex'), golden.bytecodeHex);
+  const pbp = buildPBP(prettyName('_fixture.js'), source, bytecode, t.lz, Buffer.alloc(0));
+  assert.equal(pbp.toString('hex'), golden.pbpHex);
 });
 
 test('stableId is deterministic and never drifts (re-saves must update in place)', () => {
