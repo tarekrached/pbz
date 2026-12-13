@@ -51,7 +51,7 @@
     pbz discover [--ms=3000]                 listen for Pixelblaze UDP beacons on the LAN, print host(s) found
     pbz backup [file.pbb]                    snapshot every device file (patterns, config, playlist, map) to one JSON .pbb; prints the storage line after
     pbz backup --fs-image [file.bin]         device-side full-flash image (POST /backupFsImage); restore by holding the button at power-up
-    pbz restore <file.pbb> [--prune] --yes   destructive: POST each file back + reboot; --prune also deletes device files absent from the backup
+    pbz restore <file.pbb> [--prune] --yes   destructive: POST each file back + reboot; --prune also deletes device files absent from the backup; patterns from the other firmware (v3 <-> v4) are converted
     pbz defrag --yes                         destructive: fresh backup, health-check, delete every pattern + the playlist, restore, reboot, verify — an OTA deep clean for SPIFFS fragmentation
   Notes:
     - `run` replaces the running program in place — great for fast iteration. It
@@ -576,7 +576,12 @@ try {
     if (flags.prune) await nudgeIfBackupStale(pb, host);
     if (!flags.yes) die('restore is destructive (overwrites device files + reboots) — pass --yes to confirm. WiFi config is never included in a backup.');
     const res = await pb.restoreBackup(file, { prune: !!flags.prune });
-    console.log(`restored ${res.restored} files${res.pruned.length ? `, pruned ${res.pruned.length}` : ''} — rebooting`);
+    const [from, to] = res.format === 3 ? ['v3 (/p/)', 'v4 (/x/)'] : ['v4 (/x/)', 'v3 (/p/)'];
+    const conv = res.converted ? `, converted ${res.converted} pattern(s) from ${from} to ${to} format` : '';
+    console.log(`restored ${res.restored} files${conv}${res.pruned.length ? `, pruned ${res.pruned.length}` : ''} — rebooting`);
+    if (res.converted && !flags.prune) {
+      console.log(`  the ${from} originals are still on flash, where this firmware does not see them; restore with --prune to remove them`);
+    }
   } else if (cmd === 'defrag') {
     // Checked before ANY I/O — not even host resolution (which can read
     // pb.config.json) — mirroring restore's --yes gate but earlier, since
@@ -624,7 +629,9 @@ try {
     console.log('ok');
     progress('Compiling … ');
     const { program, bytecode } = await pb.compile(source);
-    console.log(`ok — ${program.compiled.length} opcodes, ${program.exports.length} exports, ${bytecode.length} bytes`);
+    // v4's compiler returns finished bytecode and no opcode list to count.
+    if (program.format === 3) console.log(`ok — ${bytecode.length} bytes (firmware v4 format), ${program.exports.length} exports`);
+    else console.log(`ok — ${program.compiled.length} opcodes, ${program.exports.length} exports, ${bytecode.length} bytes`);
     console.log('  controls: ' + program.exports.filter(e => /^(slider|toggle|hsvPicker|rgbPicker|showNumber)/.test(e.name)).map(e => e.name).join(', '));
     if (cmd === 'run') { progress(`Running live on ${host} … `); await pb.run(source); console.log('ok (live, not saved).'); }
     if (cmd === 'save') {

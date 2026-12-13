@@ -6,7 +6,13 @@
 // check that a signature is right, which is what this file is for. Run both
 // with `npm run typecheck`.
 import { Pixelblaze } from '../../lib/pixelblaze.mjs';
-import type { DeviceInfo, PlaylistItem, DiscoveredDevice, ControlValue, PixelblazeOptions, DefragResult, DeviceLeft, DeviceLeftState } from '../../lib/pixelblaze.mjs';
+import type { DeviceInfo, PlaylistItem, DiscoveredDevice, ControlValue, PixelblazeOptions, DefragResult, DeviceLeft, DeviceLeftState, Program, CompileResult, RestoreResult } from '../../lib/pixelblaze.mjs';
+
+// Chunk 31: a program is keyed on its format, and only v3's has opcodes.
+export function describeProgram(program: Program): string {
+  if (program.format === 2) return `${program.compiled.length} opcodes`;
+  return program.exports.map(e => `${e.name}:${e.kind}/${e.index}`).join(', ');
+}
 
 // Chunk 30: what a fan-out caller actually does with a failed save — branch on
 // the device state instead of regexing the message. The absence of `.device`
@@ -33,8 +39,10 @@ export async function exerciseEveryMethod() {
 
   const host: string = pb.host;
 
-  const { program, bytecode } = await pb.compile('export function render(i){hsv(0,1,1)}');
-  const opcodes: number[] = program.compiled;
+  const compiledResult: CompileResult = await pb.compile('export function render(i){hsv(0,1,1)}');
+  const { program, bytecode } = compiledResult;
+  const compiledFormat: 2 | 3 = compiledResult.format;
+  const opcodes: number[] = program.format === 2 ? program.compiled : [];
   const firstExport: string = program.exports[0].name;
   const bytecodeLen: number = bytecode.length;
 
@@ -94,8 +102,11 @@ export async function exerciseEveryMethod() {
 
   const backup = await pb.saveBackup();
   const backupCount: number = backup.count;
-  const restored = await pb.restoreBackup('f.pbb', { prune: true });
+  const restored: RestoreResult = await pb.restoreBackup('f.pbb', { prune: true });
   const pruned: string[] = restored.pruned;
+  const convertedCount: number = restored.converted;
+  const restoreFormat: 2 | 3 | null = restored.format;
+  await pb.restoreBackup('f.pbb', { convert: false });
   await pb.backupFsImage('img.bin');
 
   const defragResult: DefragResult = await pb.defrag('f.pbb', {
@@ -125,7 +136,9 @@ export async function exerciseEveryMethod() {
   const frames: Buffer[] = await pb.samplePreview(30);
   const tooling = await pb.loadTooling();
   const compiled = tooling.compile('src');
-  const compiledOps: number[] = compiled.compiled;
+  const compiledOps: number[] = compiled.format === 2 ? compiled.compiled : [];
+  const toolingFormat: 2 | 3 = tooling.format;
+  const toolingBytes: Buffer = tooling.compileToBytes('src');
 
   pb.close();
 
@@ -134,7 +147,7 @@ export async function exerciseEveryMethod() {
     thumb, epeName, controls, vars, brightness, cap, pixelCount, colorOrder,
     running, items, fps, peers, sensorBoard, role, infoFps, infoName, mapSource,
     mapSourceEmptyOpts, firstX, backupCount, pruned, latency, address, frames,
-    compiledOps, state, cfg, status, playlist, info, saved, exported, sources,
+    compiledOps, compiledFormat, convertedCount, restoreFormat, toolingFormat, toolingBytes, state, cfg, status, playlist, info, saved, exported, sources,
     defragResult, defragNoArgs, defragDeleted, defragKept, defragPatterns, defragPatternName,
   };
 }

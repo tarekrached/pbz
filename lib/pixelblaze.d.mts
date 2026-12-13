@@ -60,13 +60,57 @@ export interface DeviceLeft {
 export type ControlValue = number | [number, number, number];
 
 /**
- * Compiler output for one pattern. `compiled` is the raw opcode array produced
- * by the device's own compiler; treat it as opaque and hand it back rather than
- * interpreting it.
+ * Compiler output for one pattern on firmware v3 (record format 2).
+ * `compiled` is the raw opcode array produced by the device's own compiler;
+ * treat it as opaque and hand it back rather than interpreting it.
  */
-export interface Program {
+export interface ProgramV3 {
+  format: 2;
   compiled: number[];
   exports: Array<{ address: number; name: string }>;
+}
+
+/**
+ * Compiler output for one pattern on firmware v4 (record format 3). v4's
+ * compiler returns finished bytecode, so there is no opcode array; `kind` and
+ * `index` are passed through as the compiler reports them.
+ */
+export interface ProgramV4 {
+  format: 3;
+  exports: Array<{ name: string; kind: number; index: number }>;
+}
+
+/** Compiler output, keyed on `format`: check it before reading `compiled`. */
+export type Program = ProgramV3 | ProgramV4;
+
+/** `compile()`'s result. `format` is the record version the device's firmware stores: 2 on v3, 3 on v4. */
+export interface CompileResult {
+  program: Program;
+  bytecode: Buffer;
+  format: 2 | 3;
+}
+
+/** `restoreBackup()`'s options. */
+export interface RestoreOptions {
+  /** Also delete device files that the restore did not write. */
+  prune?: boolean;
+  /**
+   * Convert patterns stored in the other firmware's format (v3 `/p/` <-> v4
+   * `/x/`). Default true. `false` writes every file as it is and fetches no web UI.
+   */
+  convert?: boolean;
+}
+
+/** `restoreBackup()`'s result. */
+export interface RestoreResult {
+  /** Files written. */
+  restored: number;
+  /** Device paths deleted: by `prune`, and converted patterns' originals. */
+  pruned: string[];
+  /** Patterns converted from the other firmware's format. */
+  converted: number;
+  /** The device's record format (2 on v3, 3 on v4), or null when it was not needed. */
+  format: 2 | 3 | null;
 }
 
 /**
@@ -295,16 +339,23 @@ export declare class Pixelblaze {
    */
   close(): void;
 
-  /** Fetch and build this device's compiler, LZString packer and map normalizer. Cached per instance. */
+  /**
+   * Fetch and build this device's compiler, LZString packer and map
+   * normalizer. Cached per instance. The page decides which firmware's tooling
+   * is built; `format` says which (2 for v3, 3 for v4).
+   */
   loadTooling(): Promise<{
+    format: 2 | 3;
     compile: (source: string) => Program;
+    /** The finished bytecode for `source`, as the device's firmware loads it. */
+    compileToBytes: (source: string) => Buffer;
     lz: (text: string) => Buffer;
     lzDecompress: (buf: Buffer) => string;
     normalizeMap: (raw: number[][], fit?: number) => { pixelMap: number[][]; dimensions: number };
   }>;
 
-  /** Compile locally. Sends nothing to the device. */
-  compile(source: string): Promise<{ program: Program; bytecode: Buffer }>;
+  /** Compile locally. Sends nothing to the device (the compiler comes from its web UI). */
+  compile(source: string): Promise<CompileResult>;
 
   /** Compile and push live, replacing the running program. NOT saved; gone on reboot. */
   run(source: string): Promise<{ program: Program; bytecode: Buffer }>;
@@ -330,7 +381,10 @@ export declare class Pixelblaze {
 
   /**
    * Switch the active pattern. `target` may be an id or a name
-   * (case-insensitive). Times only the post-connect write->ack span for
+   * (case-insensitive). On firmware v4 the choice persists across a reboot; on
+   * v3 it does not (v3 boots the most recently saved pattern). A fresh
+   * instance reads the firmware version first, with one `getConfig`.
+   * Times only the post-connect write->ack span for
    * `opts.onWriteLatency` — target resolution and connection setup are
    * excluded. On a timeout, the connection is closed and reopened fresh on
    * the next call (see the class doc's concurrency note for why).
@@ -466,9 +520,11 @@ export declare class Pixelblaze {
   /**
    * POST every file in a `.pbb` back, then reboot. Overwrite-only by default,
    * which is gentler than the web UI's own restore; `opts.prune` also deletes
-   * on-device files the backup doesn't contain.
+   * on-device files the restore did not write. Patterns in the other
+   * firmware's format are converted with this device's compiler, and the boot
+   * pointer follows; if any pattern fails to convert, nothing is written.
    */
-  restoreBackup(file: string, opts?: { prune?: boolean }): Promise<{ restored: number; pruned: string[] }>;
+  restoreBackup(file: string, opts?: RestoreOptions): Promise<RestoreResult>;
 
   /**
    * OTA deep clean: fresh backup, decode-verify, health-gate, delete every

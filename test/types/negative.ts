@@ -53,5 +53,14 @@ export async function everyOneOfTheseIsWrong() {
   // @ts-expect-error
   await pb._getConn();
 
-  return { notANumber, notAString, notMs };
+  // A program is a union on `format`: v4's has no opcode array, so reading it
+  // without checking the format first must not compile.
+  // @ts-expect-error
+  const noOps: number[] = (await pb.compile('src')).program.compiled;
+
+  // restoreBackup's convert is a boolean.
+  // @ts-expect-error
+  await pb.restoreBackup('f.pbb', { convert: 'no' });
+
+  return { notANumber, notAString, notMs, noOps };
 }

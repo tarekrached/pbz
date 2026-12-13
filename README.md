@@ -30,7 +30,9 @@ at runtime, from your own hardware.
 The same trick handles the pixel map. The device can't evaluate map JS either,
 so `map set` extracts the web UI's `normalizeMap`, runs it headless, and sends
 the packed binary frame, rather than reimplementing the normalization math and
-hoping it matches.
+hoping it matches. Firmware v4's web UI bundles that function where it can't be
+pulled out cleanly, so on v4 pbz uses its own copy of the same math, tested
+equal to the one it extracts from v3. See [Firmware v4](#firmware-v4).
 
 ## Install
 
@@ -206,6 +208,51 @@ agent-driven bursts are exactly the risky shape:
   unresponsive, suspect the device first, and cut its power so the blocked
   connects fail fast.
 
+## Firmware v4
+
+Pixelblaze firmware v4.0 (December 2026) is supported, and v3 works exactly as
+before. pbz goes by what the device serves, so there is no flag to set.
+
+What v4 changed, and what pbz does about it:
+
+- **The web UI is a new app.** Its compiler is one self-contained block that
+  returns finished bytecode; pbz runs that block instead of scraping v3's
+  pieces, and takes LZString from the same bundle.
+- **Patterns moved.** v4 stores them as `/x/<id>` in record version 3 with v4
+  bytecode; v3 uses `/p/<id>`, version 2.
+- **Chunked sends wait.** v4 drops a binary chunk that arrives before the one
+  before it is acknowledged, so on v4 `run`, `save`, `import` and `map set` send
+  each 1280-byte chunk only after the previous one's ack (up to 15 s each; a
+  flash write can take 10). `save` then reads the device's own verdict on the
+  save, and a refused or unconfirmed save fails instead of printing ok.
+- **`activate` persists on v4.** It sends `save: true`, as the v4 web UI does,
+  and the choice survives a reboot. On v3 it does not: v3 boots whichever
+  pattern was saved most recently.
+
+**Flashing v4 converts nothing.** Your v3 patterns stay on flash as `/p/` files
+that v4 does not show, and the boot pointer still names one of them, so the
+board comes up dark. The way through with pbz:
+
+```sh
+pbz backup before-v4.pbb                  # on v3, before flashing
+# ...flash v4...
+pbz restore before-v4.pbb --prune --yes   # on v4
+```
+
+`restore` notices the board is on v4, compiles every `/p/` pattern with the
+board's own v4 compiler, writes it under `/x/` with its name, thumbnail and
+source (Blockly included) unchanged, and points the boot pattern at the
+converted copy. If any pattern fails to convert, nothing is written and the
+error names each one. `--prune` removes the old `/p/` files, each one just
+before its replacement is written so the small flash does not fill up halfway;
+without `--prune` they stay on flash, invisible to v4. The alternative is the v4
+web UI's "Convert your patterns" button, one pattern at a time. Checked offline
+on one board: pbz's conversion of its 27 patterns came out byte-identical to the
+copies that board had already converted.
+
+Restoring a v4 backup onto a v3 board converts the other way. A backup that
+holds no patterns of the other format restores exactly as it always did.
+
 ## defrag: OTA deep clean
 
 The firmware exposes no GC/format endpoint — `SPIFFS_gc()` exists in the underlying
@@ -224,12 +271,16 @@ pbz defrag --yes
 
 It never touches `.gz` (the web app lives on the same filesystem as patterns, and
 losing it is the incident-recovery dance this exists to avoid), `config*.json`,
-`pixelmap.*`, or `obconf.dat` — only `/p/*` and `/l/*`, and only paths already
+`pixelmap.*`, or `obconf.dat` — only `/p/*` and `/x/*` (patterns on v3 and v4)
+and `/l/*`, and only paths already
 present in a fresh backup it takes and decode-verifies as the very first step,
 before touching the device at all. It refuses, deleting nothing, if a one-shot
 health-check write is already slow: a board already grinding may not survive the
 delete phase (measured on the incident board itself — its own deletes never
 completed), and the right move there is triage, not defrag.
+
+`defrag` never converts. It restores the board's own backup file for file, so on
+a v4 board any `/p/` leftovers from before the flash come back as they were.
 
 Side effect worth knowing: because `defrag` always takes a fresh backup first, it
 also silences `restore --prune`'s freshness nudge for the next 7 days — you get
@@ -306,8 +357,10 @@ copyrighted application. `npm run fixture` pulls one off your own device into a
 gitignored path; without it those tests skip with a message rather than fail.
 
 The golden-bytes test is a byte-for-byte characterization of the compile path,
-pinned to firmware v3.67. A fixture from any other version skips it, because
-compiler output legitimately differs between firmware versions.
+pinned to firmware v3.67, because compiler output legitimately differs between
+firmware versions. Each test asks for the firmware line it needs (v3.67, any
+3.x, any 4.x) and skips naming the missing one, so capturing a v4 board's page
+next to a v3 one runs both sets rather than replacing one with the other.
 
 `npm run typecheck` checks `lib/pixelblaze.d.mts` against `test/types/`: a
 consumer file that must compile, and a negative file whose every line must NOT,
@@ -326,9 +379,20 @@ Honest list, not a roadmap I'm promising to finish.
 - **No cross-process locking.** One process holds one connection, but two
   terminals running `pbz` at once are two clients. See Device etiquette.
 - **Wire formats verified against firmware v3.67**, on two different boards, with
-  the sequencer and config paths also confirmed on v3.51. The compiler is pulled
-  off your device so compiling tracks whatever you run, but the message formats
-  were not checked past those versions.
+  the sequencer and config paths also confirmed on v3.51, **and v4.0** on one
+  board. The compiler is pulled off your device so compiling tracks whatever you
+  run, but the message formats were not checked past those versions.
+- **v4's new features are not covered**: power, palettes, OSC, DMX, remotes,
+  inputs. On v4, pbz does what it did on v3 and no more.
+- **Some failure notes on v4 say less than on v3.** When a `save` fails partway,
+  the v3 note says a partial transfer commits nothing and which pattern a reboot
+  brings back; both were measured on v3 only, so the v4 note only says that
+  retrying is safe and that `pbz activate` settles which pattern is active.
+- **v4 sends are slower than they need to be.** pbz keeps its 1280-byte chunks on
+  v4 and waits for each ack; the v4 web UI sends 6144.
+- **No playlist check before restoring onto firmware older than 3.70.** Firmware
+  before 3.70 can fail to boot on a playlist that names a pattern it cannot
+  load. pixelblaze-client refuses such a restore; pbz does not yet.
 - **No CI, not on npm.** TypeScript declarations do ship
   (`lib/pixelblaze.d.mts`), hand-written and drift-guarded by `npm test`, but
   the `.mjs` sources carry no JSDoc.
@@ -348,6 +412,8 @@ Honest list, not a roadmap I'm promising to finish.
   acknowledgement for any of them, so there's nothing to time yet. The
   warning names the underlying library operation, not the CLI verb it came
   from (`set` -> `setControls`; `set-config` and `seq time` -> `setConfig`).
+  `activate` on a fresh instance first reads the firmware version (one
+  `getConfig`), on v3 too; that read is not part of the timed span.
 - **Those same commands now wait up to 8s for an ack** (was 3s) before
   failing loud — deliberate, so the watchdog's 3x-baseline warn arm has room
   to fire before a hard timeout would otherwise mask it; `run`/`save`'s own
