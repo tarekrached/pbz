@@ -1,7 +1,8 @@
-// PBZ-PLAN.md Chunk 31 (D2, D5): the v4 paths of Pixelblaze driven through
+// PBZ-PLAN.md Chunk 31 (D2, D5, D6): the v4 paths of Pixelblaze driven through
 // the real protocol.mjs with an injected fake socket, for what the fake
 // connection in device-state.test.mjs cannot show: that a missing chunk ack
-// closes the connection, and that the firmware version is read from getConfig.
+// closes the connection, that the firmware version is read from getConfig,
+// and what activate() actually puts on the wire.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Pixelblaze } from '../lib/pixelblaze.mjs';
@@ -31,6 +32,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const failed = (p) => p.then(() => null, (e) => e);
 const jsonSent = (ws) => ws.sent.filter(d => typeof d === 'string').map(d => JSON.parse(d));
 const binSent = (ws) => ws.sent.filter(d => typeof d !== 'string');
+const listChunk = (id, name) => Buffer.concat([Buffer.from([7, 4]), Buffer.from(`${id}\t${name}\n`)]);
 const V4 = { major: 4, minor: 0, v4: true, ver: '4.0' };
 
 test('v4 run: a missing chunk ack fails, quarantines the connection, and the late ack cannot leak', async () => {
@@ -77,3 +79,30 @@ test('v4 setMap: the firmware comes from getConfig, and the type-8 frame is gate
   });
 });
 
+for (const [ver, frame] of [
+  ['3.67', { activeProgramId: 'abc123' }],
+  ['4.0', { activeProgramId: 'abc123', save: true }],
+]) {
+  test(`activate on ${ver}: a fresh instance reads the firmware first, then sends ${JSON.stringify(frame)}`, async () => {
+    await withFakeSocket(async (sock) => {
+      const reports = [];
+      const pb = new Pixelblaze('fake-host', { onWriteLatency: (op, ms) => reports.push({ op, ms }) });
+      const p = pb.activate('abc123');
+      await sleep(20);
+      sock().deliver(listChunk('abc123', 'Some Pattern'));
+      await sleep(20);
+      assert.deepEqual(jsonSent(sock()).at(-1), { getConfig: true }, 'the firmware read comes before the write');
+      await sleep(150); // a slow getConfig: must not count as the write's latency
+      sock().deliver(`{"name":"spare","ver":"${ver}"}`);
+      sock().deliver('{"activeProgram":{"activeProgramId":"x"}}'); // getConfig's own second frame
+      await sleep(30);
+      assert.deepEqual(jsonSent(sock()).at(-1), frame);
+      sock().deliver('{"activeProgram":{"activeProgramId":"abc123"}}');
+      const hit = await p;
+      assert.equal(hit.id, 'abc123');
+      assert.equal(reports.length, 1);
+      assert.ok(reports[0].ms < 100, `the getConfig read is excluded from the timed span, got ${reports[0].ms}ms`);
+      pb.close();
+    });
+  });
+}

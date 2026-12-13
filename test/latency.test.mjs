@@ -469,6 +469,7 @@ test('activate: onWriteLatency excludes list()\'s own time — only the post-con
   await withFakeSocket(async (getSock) => {
     const reports = [];
     const pb = new Pixelblaze('fake-host', { onWriteLatency: (op, ms) => reports.push({ op, ms }) });
+    pb._firmware = { major: 3, minor: 67, v4: false, ver: '3.67' }; // a fresh instance would read it with getConfig first
     const p = pb.activate('abc123');
     await sleep(10);
     const ws = getSock();
