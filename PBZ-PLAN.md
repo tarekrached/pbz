@@ -52,7 +52,7 @@ protects — done); all are buildable before the sensor board lands (~week of 20
 - [x] **28 — `defrag`: OTA deep clean** (M — do after 25+26; they are its go/no-go gate)
 - [x] **29 — connection death is an event, not a timeout** (S — 2026-08-16, post-publish item 1)
 - [x] **30 — a failed `save()` says what it left on the device** (S — 2026-08-16, post-publish item 8)
-- [ ] **31 — firmware v4 support, v3 keeps working** (L — 2026-12-13, after the v4 evaluation)
+- [x] **31 — firmware v4 support, v3 keeps working** (L — 2026-12-13, after the v4 evaluation)
 
 Suggested order by value: **0, 1, 2, 11, 4, 3, 7, 5, 6, 12, 13, 8, 9, 10.**
 Remaining, by value: **20, 14, 15 done**; **16 implemented but unverified** (`seq time` still
@@ -1737,6 +1737,27 @@ the <3.70 playlist refusal, changing v3 chunk sizes or v3 ack handling, any chan
 #### Where the executor stops
 
 All steps committed on branch `v4-support`; nothing pushed, no PR. Then report.
+
+#### Executor notes (2026-12-13)
+
+- LZString on v4 is extracted (D4's first route): the module wrapper is found by walking back from
+  `compressToUint8Array:` to the nearest enclosing two-argument arrow that assigns `.exports=`.
+  Byte-identical to v3's on the corpus.
+- Executor note: the tooling object also carries an internal `build(src) -> {program, bytecode}`, so
+  `compile()` compiles once; `compileToBytes` and `compile` are built on it. The v3 program gains a
+  `format: 2` key (additive; golden bytes unchanged).
+- Executor note: on v4, a save whose result never arrives (no `saveProgramSourceFile` within 15 s after
+  the last chunk ack) throws at `maybe-saved`. v3 still returns success in that case, as on `main`.
+- Executor note: `waitText` accepts a predicate as well as a prefix; `waitTextHeld` keeps the idle
+  timer re-armed through a long wait; `_chunkAckMs` is a test seed for the 15 s chunk-ack timeout.
+- D5's two v3-measured `DEVICE_LEFT` texts are hedged on v4, not measured.
+- Offline: planning the spare's v3.67 and v3.71 backups onto format 3 converts all 27 patterns, and
+  the result is byte-identical to the `/x/` records the board held after its earlier conversion.
+- Step 9 on the spare (v4.0), one script: compile, compile error, run, save (final chunk ack
+  `{"ack":1,"saveProgramSourceFile":true}`), export, import, activate + reboot (still active,
+  `lastProgramPath` `/x/gFSpwMgkKMr3PPvfD`), delete, `map get --coords`, idempotent `map set`: 21/21.
+  Every v4 binary send (types 3, 1, 8) was acked per chunk. `defrag --yes` then passed its health gate,
+  deleted 33 files, restored 38, verified 28 patterns. Nothing needed fixing.
 
 ## Appendix — verified wire formats (firmware v3.67)
 
