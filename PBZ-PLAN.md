@@ -1661,6 +1661,16 @@ success over a pattern that did not land (Chunk 30's invariant holds on v4).
   `ui-4.0`). `map.test.mjs` (v3-only `makeNormalizeMap`) pins to v3. v4 tests skip with a reason
   when no v4 fixture is present. `npm run fixture` works against a v4 board unchanged.
 
+- **D12 (review, 2026-12-13) What restore does when it cannot tell the format.** The page check has
+  three outcomes: v4 (`<script id="compiler">`), v3 (a `<script>` block containing
+  `window.compile`, the existing v3 compiler anchor), or unknown. If the page cannot be fetched
+  (HTTP error or network failure), restore writes every file as-is, exactly as `main` does, and
+  the result carries a warning the CLI prints to stderr: the format could not be checked, so no
+  conversion was done. A board whose web UI is missing must still restore. If the page loads but
+  is unknown and the backup holds pattern records, restore refuses before any write or delete,
+  saying the firmware's web UI was not recognised. Guessing there could prune every pattern on a
+  future firmware.
+
 #### Steps (in order; commit after each green step, subject `pbz: Chunk 31 — <what>`)
 
 1. **Fixtures and loader** (D11). The worktree has no fixtures (gitignored): copy the v3 ones in
