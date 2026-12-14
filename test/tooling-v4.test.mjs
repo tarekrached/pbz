@@ -14,6 +14,11 @@ const v3 = loadWebUI('3');
 const skip4 = v4 ? false : captureHintFor('4.x');
 const skip3 = v3 ? false : captureHintFor('3.x');
 const skipBoth = skip4 || skip3;
+// v3's own normalizeMap rejects the bare-number case in MAP_CORPUS before 3.67,
+// so the comparison only means something against 3.67 or later.
+const skipNorm3 = v3 && v3.version.localeCompare('3.67', undefined, { numeric: true }) >= 0
+  ? false
+  : (skip3 || `the v3 comparison needs a 3.67+ fixture (have ${v3.version}); ${captureHintFor('3.67+')}`);
 
 test('pageFormat: the compiler block decides, not a version number', { skip: skipBoth }, () => {
   assert.equal(pageFormat(v4.html), 3);
@@ -94,7 +99,7 @@ const MAP_CORPUS = [
   [[0.1, -0.3], [1e-9, 7], [123.456, 0]],
 ];
 
-test('normalizeMap: equal to the v3 page\'s own, Fill and Contain, across the corpus', { skip: skip3 }, () => {
+test('normalizeMap: equal to the v3 page\'s own, Fill and Contain, across the corpus', { skip: skipNorm3 }, () => {
   const v3Normalize = makeNormalizeMap(v3.html);
   for (const raw of MAP_CORPUS) {
     for (const fit of [0, 1]) {
