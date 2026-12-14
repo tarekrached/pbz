@@ -111,6 +111,11 @@ export interface RestoreResult {
   converted: number;
   /** The device's record format (2 on v3, 3 on v4), or null when it was not needed. */
   format: 2 | 3 | null;
+  /**
+   * Set when the device's web UI could not be read: every file was written as
+   * it is and no pattern was converted.
+   */
+  warning?: string;
 }
 
 /**

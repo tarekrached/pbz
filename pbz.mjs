@@ -576,6 +576,7 @@ try {
     if (flags.prune) await nudgeIfBackupStale(pb, host);
     if (!flags.yes) die('restore is destructive (overwrites device files + reboots) — pass --yes to confirm. WiFi config is never included in a backup.');
     const res = await pb.restoreBackup(file, { prune: !!flags.prune });
+    if (res.warning) console.error(`warning: ${res.warning}`);
     const [from, to] = res.format === 3 ? ['v3 (/p/)', 'v4 (/x/)'] : ['v4 (/x/)', 'v3 (/p/)'];
     const conv = res.converted ? `, converted ${res.converted} pattern(s) from ${from} to ${to} format` : '';
     console.log(`restored ${res.restored} files${conv}${res.pruned.length ? `, pruned ${res.pruned.length}` : ''} — rebooting`);

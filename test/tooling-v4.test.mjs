@@ -19,6 +19,7 @@ test('pageFormat: the compiler block decides, not a version number', { skip: ski
   assert.equal(pageFormat(v4.html), 3);
   assert.equal(pageFormat(v3.html), 2);
   assert.equal(pageFormat('<html><script>window.compile=1</script></html>'), 2);
+  assert.equal(pageFormat('<html><script>other()</script></html>'), null, 'neither compiler: unknown');
 });
 
 test('v4 compile: the fixture pattern compiles to format-3 bytecode with its exports', { skip: skip4 }, () => {

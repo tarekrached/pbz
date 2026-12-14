@@ -151,7 +151,7 @@ async function withBackup(files, fn) {
 
 // A device that answers the restore's HTTP: the page, /edit, /list, /delete,
 // /reboot. Records every request in order, with the uploaded file's name.
-async function withDevice({ page, onDevice = [] }, fn) {
+async function withDevice({ page, pageFails, onDevice = [] }, fn) {
   const real = globalThis.fetch;
   const log = [];
   globalThis.fetch = async (url, init = {}) => {
@@ -159,7 +159,7 @@ async function withDevice({ page, onDevice = [] }, fn) {
     const entry = { method: init.method ?? 'GET', path: u.pathname, query: u.searchParams.get('path') };
     if (init.body instanceof FormData) entry.file = init.body.get('data').name;
     log.push(entry);
-    if (u.pathname === '/index.html.gz') return new Response(zlib.gzipSync(page));
+    if (u.pathname === '/index.html.gz') return pageFails ? pageFails() : new Response(zlib.gzipSync(page));
     if (u.pathname === '/list') return new Response(onDevice.map(p => `${p}\t1\n`).join('') + '\n');
     return new Response('');
   };
@@ -217,6 +217,37 @@ test('restoreBackup: a same-format restore fetches the page for the format and w
     const res = await noWs(new Pixelblaze('fake-host')).restoreBackup(file);
     assert.deepEqual(res, { restored: 2, pruned: [], converted: 0, format: 2 });
     assert.deepEqual(log.map(x => x.file ?? `${x.method} ${x.path}`), ['GET /index.html.gz', `/p/${A}`, '/config.json', 'POST /reboot']);
+  }));
+});
+
+// D12: what restore does when it cannot tell the format.
+const asIs = (log) => log.filter(x => x.file).map(x => x.file);
+const PATTERN_BACKUP = () => ({ [`/p/${A}`]: record('Sweep', 'm', 2), [`/x/${B}`]: record('Native', 'm', 3), '/config.json': config(`/p/${A}`) });
+
+test('restoreBackup: a page that 404s restores every file as it is, with a warning', async () => {
+  await withBackup(PATTERN_BACKUP(), (file) => withDevice({ pageFails: () => new Response('', { status: 404 }) }, async (log) => {
+    const res = await noWs(new Pixelblaze('fake-host')).restoreBackup(file, { prune: true });
+    assert.equal(res.restored, 3);
+    assert.equal(res.converted, 0);
+    assert.match(res.warning, /web UI could not be read.*404.*not checked.*no pattern was converted/);
+    assert.deepEqual(asIs(log), [`/p/${A}`, `/x/${B}`, '/config.json']);
+    assert.ok(!log.some(x => x.path === '/delete' && x.query?.startsWith('/p/')), 'a replaced original is not deleted when nothing was converted');
+  }));
+});
+
+test('restoreBackup: a network error fetching the page does the same', async () => {
+  await withBackup(PATTERN_BACKUP(), (file) => withDevice({ pageFails: () => { throw new TypeError('fetch failed'); } }, async (log) => {
+    const res = await noWs(new Pixelblaze('fake-host')).restoreBackup(file);
+    assert.match(res.warning, /web UI could not be read.*fetch failed/);
+    assert.deepEqual(asIs(log), [`/p/${A}`, `/x/${B}`, '/config.json']);
+  }));
+});
+
+test('restoreBackup: a page that loads but is not recognised refuses with no write and no delete', async () => {
+  await withBackup(PATTERN_BACKUP(), (file) => withDevice({ page: '<html>some future firmware</html>' }, async (log) => {
+    const e = await noWs(new Pixelblaze('fake-host')).restoreBackup(file, { prune: true }).then(() => null, (x) => x);
+    assert.match(e.message, /web UI was not recognised.*Nothing was changed/);
+    assert.deepEqual(log.map(x => x.path), ['/index.html.gz'], 'no write, no delete, no reboot');
   }));
 });
 

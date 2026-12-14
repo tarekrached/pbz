@@ -251,7 +251,12 @@ on one board: pbz's conversion of its 27 patterns came out byte-identical to the
 copies that board had already converted.
 
 Restoring a v4 backup onto a v3 board converts the other way. A backup that
-holds no patterns of the other format restores exactly as it always did.
+holds no patterns of the other format restores exactly as it always did, once
+`restore` has read the board's web UI to tell which format it is. If the board's
+web UI cannot be fetched, every file is written as it is, nothing is converted,
+and `restore` prints a warning saying so. If the page loads but is not one pbz
+recognises, a backup that holds patterns is refused before anything is written
+or deleted.
 
 ## defrag: OTA deep clean
 

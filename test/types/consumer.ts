@@ -106,6 +106,7 @@ export async function exerciseEveryMethod() {
   const pruned: string[] = restored.pruned;
   const convertedCount: number = restored.converted;
   const restoreFormat: 2 | 3 | null = restored.format;
+  const restoreWarning: string | undefined = restored.warning;
   await pb.restoreBackup('f.pbb', { convert: false });
   await pb.backupFsImage('img.bin');
 
@@ -147,7 +148,7 @@ export async function exerciseEveryMethod() {
     thumb, epeName, controls, vars, brightness, cap, pixelCount, colorOrder,
     running, items, fps, peers, sensorBoard, role, infoFps, infoName, mapSource,
     mapSourceEmptyOpts, firstX, backupCount, pruned, latency, address, frames,
-    compiledOps, compiledFormat, convertedCount, restoreFormat, toolingFormat, toolingBytes, state, cfg, status, playlist, info, saved, exported, sources,
+    compiledOps, compiledFormat, convertedCount, restoreFormat, restoreWarning, toolingFormat, toolingBytes, state, cfg, status, playlist, info, saved, exported, sources,
     defragResult, defragNoArgs, defragDeleted, defragKept, defragPatterns, defragPatternName,
   };
 }
