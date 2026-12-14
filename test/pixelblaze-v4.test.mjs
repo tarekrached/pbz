@@ -103,6 +103,20 @@ test('setMap refuses before sending when the firmware and the page disagree on t
   }
 });
 
+test('getMap({coords}) cross-checks the format under its own name and does not claim anything was sent', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('[[0,0],[1,1]]');
+  try {
+    const pb = new Pixelblaze('fake-host');
+    pb._tooling = { format: 2, normalizeMap };
+    pb._firmware = V4;
+    pb.getConfig = async () => ({ pixelCount: 2, mapperFit: 0 });
+    const e = await failed(pb.getMap({ coords: true }));
+    assert.match(e.message, /^getMap: the device reports firmware 4\.0, which stores format-3 patterns, but its web UI built format-2 tooling/);
+    assert.doesNotMatch(e.message, /sent/);
+  } finally { globalThis.fetch = realFetch; }
+});
+
 for (const [ver, frame] of [
   ['3.67', { activeProgramId: 'abc123' }],
   ['4.0', { activeProgramId: 'abc123', save: true }],

@@ -300,6 +300,22 @@ test('restoreBackup: a page that loads but is not recognised refuses with no wri
   }));
 });
 
+// A 200 whose body will not gunzip is a page pbz does not know, not one it could
+// not read: the refusal applies, so --prune cannot delete on the strength of it.
+for (const [what, body] of [
+  ['plain HTML where gzip is expected (an SPA fallback)', () => '<html>index fallback</html>'],
+  ['a truncated gzip body', () => zlib.gzipSync(FAKE_V4_PAGE.repeat(50)).subarray(0, 20)],
+]) {
+  test(`restoreBackup: a 200 with ${what} refuses with no write, no delete and no reboot`, async () => {
+    await withBackup(PATTERN_BACKUP(), (file) => withDevice({ pageFails: () => new Response(body(), { status: 200 }), onDevice: ['/x/Q'] }, async (log) => {
+      const e = await noWs(new Pixelblaze('fake-host')).restoreBackup(file, { prune: true }).then(() => null, (x) => x);
+      assert.ok(e, 'restore must refuse');
+      assert.match(e.message, /web UI could not be decoded.*Nothing was changed/);
+      assert.deepEqual(log.map(x => x.path), ['/index.html.gz'], 'no write, no delete, no reboot, not even a /list');
+    }));
+  });
+}
+
 test('restoreBackup: a backup with no patterns does not fetch the page at all', async () => {
   await withBackup({ '/config.json': config('/p/whatever'), '/pixelmap.txt': Buffer.from('[]') }, (file) =>
     withDevice({ page: FAKE_V4_PAGE }, async (log) => {
