@@ -60,6 +60,7 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
   return {
     sent: [],
     gated: [],
+    blobs: [],
     early: false,
     stale: () => emit('stale', ACK), // an ack left over from an earlier command
     mark: () => seq,
@@ -80,6 +81,7 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
     async sendBinaryGated(blob, type, { onChunkSent } = {}) {
       if (!v4) throw new Error('fake: a v3 device was sent a v4 gated transfer');
       this.gated.push(type);
+      this.blobs.push({ type, blob });
       if (throwOn === 'putSourceCode' && type === 1) throw new Error('websocket: connection died');
       const n = Math.ceil(blob.length / CHUNK_BYTES);
       const lost = chunkAckLost === 'last' ? n : chunkAckLost;
@@ -545,6 +547,8 @@ test('v4 save: happy path gates every binary send, holds the resume, and activat
   const res = await v4Pb(conn).save('src', 'Sweep');
   assert.equal(res.frames, 150);
   assert.deepEqual(conn.gated, [3, 1], 'bytecode and the record both go through the gated send');
+  // The type-1 blob is the 17-byte id, then the record; v4 stores version 3.
+  assert.equal(conn.blobs.find(b => b.type === 1).blob.readUInt32LE(17), 3, 'the saved record carries version word 3');
   assert.equal(conn.early, false, 'the resume must wait for setControls\' ack on v4');
   const order = conn.sent.map(m => Object.keys(m).join('+'));
   assert.deepEqual(order, ['pause+setCode', 'setControls', 'pause', 'activeProgramId+save']);

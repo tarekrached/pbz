@@ -198,6 +198,21 @@ test('restoreBackup: a converted restore with --prune keeps the /x/ files it wro
   }));
 });
 
+test('restoreBackup: a converted restore without --prune deletes nothing', { skip: v4 ? false : captureHintFor('4.x') }, async () => {
+  const lz = makeTooling(v4.html).lz;
+  const files = {
+    [`/p/${A}`]: buildPBP('Sweep', readFixture('_fixture.js'), Buffer.from('v2-bytecode'), lz, Buffer.from([0xff, 0xd8]), { version: 2 }),
+    '/config.json': config(`/p/${A}`),
+  };
+  await withBackup(files, (file) => withDevice({ page: v4.html }, async (log) => {
+    const res = await noWs(new Pixelblaze('fake-host')).restoreBackup(file);
+    assert.equal(res.converted, 1);
+    assert.deepEqual(res.pruned, []);
+    assert.ok(!log.some(x => x.path === '/delete' || x.path === '/list'), 'no /delete, and no /list either');
+    assert.deepEqual(log.filter(x => x.file).map(x => x.file), [`/x/${A}`, '/config.json']);
+  }));
+});
+
 test('restoreBackup: one pattern that fails to convert writes nothing and names every failure', async () => {
   const bad = record('Bad', 'm', 2); bad.writeUInt32LE(7, 0);
   const worse = record('Worse', 'm', 2); worse.writeUInt32LE(8, 0);
