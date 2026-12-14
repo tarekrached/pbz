@@ -653,7 +653,7 @@ test('save/run refuse before sending when the firmware and the page disagree on 
     pb._firmware = fw;
     pb._tooling.format = format;
     const e = await failed(what === 'save' ? pb.save('src', 'Sweep') : pb.run('src'));
-    assert.match(e.message, new RegExp(`^${what}: the device reports firmware .* format-${fw.v4 ? 3 : 2} patterns, but its web UI built format-${format} tooling`));
+    assert.match(e.message, new RegExp(`^${what}: the device (reports firmware .*|did not report a firmware version, so pbz assumed v3, which stores) format-${fw.v4 ? 3 : 2} patterns, but its web UI built format-${format} tooling`));
     assert.match(e.message, /Nothing was sent/);
     assert.equal(e.device, undefined);
     assert.deepEqual(conn.sent, []);

@@ -32,6 +32,8 @@ test('parseFirmwareVersion: major.minor with an optional suffix; missing or junk
   assert.deepEqual(parseFirmwareVersion('3.67'), { major: 3, minor: 67, v4: false, ver: '3.67' });
   assert.deepEqual(parseFirmwareVersion('4.0h'), { major: 4, minor: 0, v4: true, ver: '4.0h' });
   assert.equal(parseFirmwareVersion('4.12').minor, 12);
+  assert.deepEqual(parseFirmwareVersion('4'), { major: 4, minor: 0, v4: true, ver: '4' }, 'a bare major');
+  assert.deepEqual(parseFirmwareVersion(4), { major: 4, minor: 0, v4: true, ver: 4 }, 'the number 4');
   assert.equal(parseFirmwareVersion(undefined).v4, false);
   assert.equal(parseFirmwareVersion(undefined).ver, null);
   assert.equal(parseFirmwareVersion('beta').v4, false);

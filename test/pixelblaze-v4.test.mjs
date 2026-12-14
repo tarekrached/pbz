@@ -79,6 +79,49 @@ test('v4 setMap: the firmware comes from getConfig, and the type-8 frame is gate
   });
 });
 
+test('v3 setMap: the type-8 frame is sent ungated, with no ack waited for', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('');
+  try {
+    await withFakeSocket(async (sock) => {
+      const pb = new Pixelblaze('fake-host');
+      pb._tooling = { format: 2, normalizeMap };
+      const setting = pb.setMap('[[0,0],[1,1]]');
+      await sleep(20);
+      sock().deliver('{"name":"spare","pixelCount":2,"mapperFit":0,"ver":"3.67"}');
+      const res = await setting; // no ack ever delivered: an ungated send does not wait for one
+      assert.equal(res.pixelCount, 2);
+      assert.equal(pb._firmware.v4, false);
+      assert.equal(binSent(sock()).length, 1);
+      assert.equal(binSent(sock())[0][0], 8);
+      assert.ok(jsonSent(sock()).some(m => 'savePixelMap' in m));
+      pb.close();
+    });
+  } finally { globalThis.fetch = realFetch; }
+});
+
+test('setMap refuses before sending when the firmware and the page disagree on the format', async () => {
+  for (const [ver, format, want] of [
+    ['4.0', 2, /^setMap: the device reports firmware 4\.0, which stores format-3 patterns, but its web UI built format-2 tooling/],
+    // No `ver`: the message must not present the v3 default as something the device said.
+    [undefined, 3, /^setMap: the device did not report a firmware version, so pbz assumed v3, which stores format-2 patterns, but its web UI built format-3 tooling/],
+  ]) {
+    await withFakeSocket(async (sock) => {
+      const pb = new Pixelblaze('fake-host');
+      pb._tooling = { format, normalizeMap };
+      const setting = failed(pb.setMap('[[0,0],[1,1]]'));
+      await sleep(20);
+      sock().deliver(JSON.stringify({ name: 'spare', pixelCount: 2, mapperFit: 0, ver }));
+      const e = await setting;
+      assert.match(e.message, want);
+      assert.match(e.message, /Nothing was sent/);
+      assert.equal(binSent(sock()).length, 0);
+      assert.ok(!jsonSent(sock()).some(m => 'savePixelMap' in m));
+      pb.close();
+    });
+  }
+});
+
 for (const [ver, frame] of [
   ['3.67', { activeProgramId: 'abc123' }],
   ['4.0', { activeProgramId: 'abc123', save: true }],
