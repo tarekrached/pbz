@@ -11,6 +11,7 @@ import {
   defragHealthGate, buildDefragHealthGate,
 } from '../lib/latency.mjs';
 import { Pixelblaze } from '../lib/pixelblaze.mjs';
+import { withFakeSocket } from './fake-ws.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -353,36 +354,6 @@ test('makeWatchdog: an under-threshold sample never calls warn', () => {
 // `WebSocket` global that `connect()`'s default parameter resolves at call
 // time, since onWriteLatency is a constructor option, not a new seam on the
 // connection.
-
-class FakeWS {
-  constructor(url) {
-    this.url = url;
-    this.sent = [];
-    this.closed = false;
-    this.readyState = 0; // CONNECTING — Pixelblaze._getConn()'s reuse check reads this
-    queueMicrotask(() => { this.readyState = 1 /* OPEN */; this.onopen?.(); });
-  }
-  send(data) { this.sent.push(data); }
-  close() { this.readyState = 3 /* CLOSED */; this.closed = true; this.onclose?.(); }
-  /** Simulate an inbound frame from the device. */
-  deliver(data) { this.onmessage?.({ data }); }
-}
-
-// Swap the global WebSocket for the duration of `fn`, always restoring it
-// afterward (even on failure) so no other test can observe the fake.
-async function withFakeSocket(fn) {
-  const orig = globalThis.WebSocket;
-  let sock;
-  class Tracking extends FakeWS {
-    constructor(url) { super(url); sock = this; }
-  }
-  globalThis.WebSocket = Tracking;
-  try {
-    return await fn(() => sock);
-  } finally {
-    globalThis.WebSocket = orig;
-  }
-}
 
 const listChunk = (id, name) => Buffer.concat([Buffer.from([7, 4]), Buffer.from(`${id}\t${name}\n`)]);
 

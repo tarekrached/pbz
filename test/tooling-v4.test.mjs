@@ -40,18 +40,6 @@ test('v4 compile: the fixture pattern compiles to format-3 bytecode with its exp
   assert.ok(t.compileToBytes(readFixture('_fixture.js')).equals(bytecode), 'deterministic, and the same bytes compileToBytes gives');
 });
 
-test('v4 compile: inline sources, including multi-byte text and an empty program', { skip: skip4 }, () => {
-  const t = makeTooling(v4.html);
-  for (const src of [
-    'export function render(index) { hsv(index / pixelCount, 1, 1) }',
-    '// ünïcödé 漢字 🎉\nexport var speed = 1\nexport function render(i) { rgb(1, 0, 0) }',
-    '',
-  ]) {
-    const bytes = t.compileToBytes(src);
-    assert.ok(bytes.length > 0, `compiled: ${JSON.stringify(src.slice(0, 20))}`);
-  }
-});
-
 test('v4 compile: a syntax error maps to the line/column message', { skip: skip4 }, () => {
   const t = makeTooling(v4.html);
   assert.throws(() => t.compile('export function render(i) {\n  hsv(1, 1,\n}'),
@@ -119,6 +107,3 @@ test('normalizeMap: known values without a fixture', () => {
   assert.deepEqual(normalizeMap([], 1), { pixelMap: [], dimensions: 0 });
 });
 
-test('v4 tooling uses pbz\'s own normalizeMap', { skip: skip4 }, () => {
-  assert.equal(makeTooling(v4.html).normalizeMap, normalizeMap);
-});

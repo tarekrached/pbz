@@ -275,10 +275,13 @@ test('save: a compile failure never reaches the device and says nothing about it
   assert.equal(e.device, undefined);
 });
 
-test('save: the happy path annotates nothing', async () => {
-  const res = await pbWith(fakeConn()).save('src', 'Sweep');
+test('save: the happy path annotates nothing, and v3 activates without a save key', async () => {
+  const conn = fakeConn();
+  const res = await pbWith(conn).save('src', 'Sweep');
   assert.equal(res.frames, 150);
   assert.ok(res.previewBytes > 0);
+  assert.deepEqual(conn.sent.at(-1), { activeProgramId: stableId('Sweep') });
+  assert.deepEqual(conn.gated, []);
 });
 
 test('save: no save-side state can coexist with an unconfirmed resume', async () => {
@@ -553,13 +556,6 @@ test('v4 save: happy path gates every binary send, holds the resume, and activat
   const order = conn.sent.map(m => Object.keys(m).join('+'));
   assert.deepEqual(order, ['pause+setCode', 'setControls', 'pause', 'activeProgramId+save']);
   assert.deepEqual(conn.sent.at(-1), { activeProgramId: stableId('Sweep'), save: true });
-});
-
-test('v3 save: the activation frame carries no save key', async () => {
-  const conn = fakeConn();
-  await pbWith(conn).save('src', 'Sweep');
-  assert.deepEqual(conn.sent.at(-1), { activeProgramId: stableId('Sweep') });
-  assert.deepEqual(conn.gated, []);
 });
 
 test('v4 save: a withheld setControls ack never sends the resume and stays maybe-paused', async () => {

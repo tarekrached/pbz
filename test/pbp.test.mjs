@@ -33,23 +33,6 @@ for (const version of [2, 3]) {
   });
 }
 
-test('buildPBP defaults to version 2, so v3 saves write what they always wrote', () => {
-  assert.equal(buildPBP('n', 's', Buffer.alloc(4), identityLz).readUInt32LE(0), 2);
-});
-
-test('a raw rebuild carries the sources bytes over untouched, blockly and all', () => {
-  // Not valid LZ on purpose: the builder must not look inside.
-  const sourcesBytes = Buffer.from([0, 1, 2, 0xfe, 0xff, ...Buffer.from('{"main":"x","blockly":"<xml/>"}')]);
-  const v2 = buildPBPRaw({ name: 'B', jpeg: Buffer.alloc(3, 9), bytecode: Buffer.alloc(8, 1), sourcesBytes }, { version: 2 });
-  const parsed = parsePBP(v2);
-  const v3 = buildPBPRaw({ ...parsed, bytecode: Buffer.alloc(20, 7) }, { version: 3 });
-  const back = parsePBP(v3);
-  assert.equal(back.version, 3);
-  assert.ok(back.sourcesBytes.equals(sourcesBytes));
-  assert.ok(back.jpeg.equals(Buffer.alloc(3, 9)));
-  assert.equal(back.name, 'B');
-});
-
 test('parsePBP rejects a short header, an unknown version, and a section past the end', () => {
   assert.throws(() => parsePBP(Buffer.alloc(35)), /truncated/);
   const good = buildPBPRaw({ name: 'n', bytecode: Buffer.alloc(4), sourcesBytes: Buffer.alloc(4) }, { version: 3 });

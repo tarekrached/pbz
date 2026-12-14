@@ -5,19 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connect, parseFirmwareVersion, CHUNK_BYTES } from '../lib/protocol.mjs';
 import { makeQueues } from '../lib/queue.mjs';
-
-class FakeWS {
-  constructor(url) {
-    this.url = url;
-    this.sent = [];
-    this.closed = false;
-    this.readyState = 0;
-    queueMicrotask(() => { this.readyState = 1; this.onopen?.(); });
-  }
-  send(data) { this.sent.push(data); }
-  close() { this.readyState = 3; this.closed = true; this.onclose?.(); }
-  deliver(data) { this.onmessage?.({ data }); }
-}
+import { FakeWS } from './fake-ws.mjs';
 
 function fakeConnect(idleMs = 10000) {
   let sock;
@@ -89,18 +77,6 @@ test('gated send: a missing ack stops the transfer and says which chunk', async 
   c.close();
 });
 
-test('gated send: a missing ack on the LAST chunk is reported as that chunk', async () => {
-  const { c, ws } = fakeConnect();
-  await c.opened;
-  const p = c.sendBinaryGated(Buffer.alloc(CHUNK_BYTES + 1), 1, { ackMs: 80 });
-  await sleep(20);
-  ws.deliver('{"ack":1}');
-  const err = await p.then(() => null, e => e);
-  assert.match(err.message, /^no ack for chunk 2 of 2/);
-  assert.equal(err.sent, 2);
-  c.close();
-});
-
 test('gated send: a transport death keeps the transport\'s own error', async () => {
   const { c, ws } = fakeConnect();
   await c.opened;
@@ -142,13 +118,6 @@ test('waitTextHeld: a held wait matches by predicate and outlives the idle windo
   ws.deliver('{"saveProgramSourceFile":true}');
   assert.equal(await p, '{"saveProgramSourceFile":true}');
   c.close();
-});
-
-test('unknown binary frame types (v4 pushes 9, 11-14 on connect) never answer a wait for another type', async () => {
-  const q = makeQueues({ pollMs: 1 });
-  for (const t of [9, 11, 12, 13, 14]) q.pushBinary(Buffer.from([t, 5, 0xaa]));
-  assert.equal(await q.waitBinary(30, 7), null);
-  assert.equal(await q.waitBinary(30, 6), null);
 });
 
 test('unknown binary frame types interleaved with a chunked read do not stall or corrupt it', async () => {

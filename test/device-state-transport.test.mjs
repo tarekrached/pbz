@@ -12,26 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Pixelblaze } from '../lib/pixelblaze.mjs';
-
-class FakeWS {
-  constructor(url) {
-    this.url = url;
-    this.sent = [];
-    this.closed = false;
-    this.readyState = 0;
-    queueMicrotask(() => { this.readyState = 1; this.onopen?.(); });
-  }
-  send(data) { this.sent.push(data); }
-  close() { this.readyState = 3; this.closed = true; this.onclose?.(); }
-  deliver(data) { this.onmessage?.({ data }); }
-}
-
-async function withFakeSocket(fn) {
-  const real = globalThis.WebSocket;
-  let sock;
-  globalThis.WebSocket = class extends FakeWS { constructor(u) { super(u); sock = this; } };
-  try { return await fn(() => sock); } finally { globalThis.WebSocket = real; }
-}
+import { withFakeSocket } from './fake-ws.mjs';
 
 function stubbedPb() {
   const pb = new Pixelblaze('fake-host');

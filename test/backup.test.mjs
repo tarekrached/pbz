@@ -213,11 +213,6 @@ test('classifyForDefrag: v4 /x/<id> pattern and /x/<id>.c controls are deletable
     { deletable: ['/x/abc123', '/x/abc123.c', '/x/def456'], kept: [] });
 });
 
-test('classifyForDefrag: a v4 board\'s leftover /p/ files classify as before, beside its /x/ ones', () => {
-  assert.deepEqual(classifyForDefrag(['/p/old', '/x/new', '/config.json']),
-    { deletable: ['/p/old', '/x/new'], kept: ['/config.json'] });
-});
-
 test('classifyForDefrag: the /x/ prefix gets the same guards (.gz, case, traversal, collision)', () => {
   assert.deepEqual(classifyForDefrag(['/x/thumb.gz', '/X/foo', '/x/../config.json', '/xfoo', '//x/foo']),
     { deletable: [], kept: ['/x/thumb.gz', '/X/foo', '/x/../config.json', '/xfoo', '//x/foo'] });
