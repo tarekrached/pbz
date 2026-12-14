@@ -151,14 +151,16 @@ async function withBackup(files, fn) {
 
 // A device that answers the restore's HTTP: the page, /edit, /list, /delete,
 // /reboot. Records every request in order, with the uploaded file's name.
-async function withDevice({ page, pageFails, onDevice = [] }, fn) {
+async function withDevice({ page, pageFails, postFails, onDevice = [] }, fn) {
   const real = globalThis.fetch;
   const log = [];
+  let n; // POSTs seen, for postFails(n): a Response or a throw on the nth, else falsy
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url);
     const entry = { method: init.method ?? 'GET', path: u.pathname, query: u.searchParams.get('path') };
     if (init.body instanceof FormData) entry.file = init.body.get('data').name;
     log.push(entry);
+    if (entry.file && postFails) { const r = postFails(n = (n ?? 0) + 1); if (r) return r; }
     if (u.pathname === '/index.html.gz') return pageFails ? pageFails() : new Response(zlib.gzipSync(page));
     if (u.pathname === '/list') return new Response(onDevice.map(p => `${p}\t1\n`).join('') + '\n');
     return new Response('');
@@ -217,6 +219,38 @@ test('restoreBackup: a same-format restore fetches the page for the format and w
     const res = await noWs(new Pixelblaze('fake-host')).restoreBackup(file);
     assert.deepEqual(res, { restored: 2, pruned: [], converted: 0, format: 2 });
     assert.deepEqual(log.map(x => x.file ?? `${x.method} ${x.path}`), ['GET /index.html.gz', `/p/${A}`, '/config.json', 'POST /reboot']);
+  }));
+});
+
+// A restore that stops partway says where, and that re-running completes it.
+test('restoreBackup: a write that fails partway says how far it got and that re-running completes it', async () => {
+  const files = { [`/p/${A}`]: record('S', 'm', 2), [`/p/${B}`]: record('T', 'm', 2), '/config.json': config(`/p/${A}`) };
+  for (const [what, fails, cause] of [
+    ['an HTTP status', (n) => n === 2 && new Response('', { status: 500 }), /POST \/edit \/p\/BBBB\w+ -> 500/],
+    ['a network error', (n) => { if (n === 2) throw new TypeError('fetch failed'); }, /fetch failed/],
+  ]) {
+    await withBackup(files, (file) => withDevice({ page: FAKE_V3_PAGE, postFails: fails }, async (log) => {
+      const e = await noWs(new Pixelblaze('fake-host')).restoreBackup(file, { prune: true }).then(() => null, (x) => x);
+      assert.match(e.message, new RegExp(`^restore stopped while writing /p/${B}: 1 of 3 writes completed, 0 original\\(s\\) deleted`), what);
+      assert.match(e.message, /all of them are in the backup file/);
+      assert.match(e.message, /was not rebooted/);
+      assert.match(e.message, /same restore command again completes it/);
+      assert.match(e.message, cause);
+      assert.ok(!log.some(x => x.path === '/reboot'));
+    }));
+  }
+});
+
+test('restoreBackup: a failure after a pre-write delete counts the originals already deleted', { skip: v4 ? false : captureHintFor('4.x') }, async () => {
+  const lz = makeTooling(v4.html).lz;
+  const files = {
+    [`/p/${A}.c`]: Buffer.from('{}'),
+    [`/p/${A}`]: buildPBP('Sweep', readFixture('_fixture.js'), Buffer.from('v2'), lz, Buffer.from([0xff, 0xd8]), { version: 2 }),
+  };
+  await withBackup(files, (file) => withDevice({ page: v4.html, postFails: (n) => n === 2 && new Response('', { status: 507 }) }, async () => {
+    const e = await noWs(new Pixelblaze('fake-host')).restoreBackup(file, { prune: true }).then(() => null, (x) => x);
+    assert.match(e.message, new RegExp(`while writing /x/${A}: 1 of 2 writes completed, 2 original\\(s\\) deleted`));
+    assert.match(e.message, /-> 507/);
   }));
 });
 
