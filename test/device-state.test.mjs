@@ -64,7 +64,8 @@ function fakeConn({ suppress = [], throwOn = null, frames = 150, withholdComplet
     stale: () => emit('stale', ACK), // an ack left over from an earlier command
     mark: () => seq,
     dead: () => null,
-    close: () => {},
+    closed: false,
+    close() { this.closed = true; },
     json(msg) {
       if (throwOn === 'setCode' && 'setCode' in msg) throw new Error('websocket: connection died');
       if (throwOn === 'activate' && 'activeProgramId' in msg) throw new Error('websocket: connection died');
@@ -601,6 +602,20 @@ test('v4 save: no result at all is not a success', async () => {
   const e = await failed(v4Pb(v4Conn({ saveResult: 'never' })).save('src', 'Sweep'));
   assert.equal(e.device.state, 'maybe-saved');
   assert.match(e.message, /never reported the save's result/);
+});
+
+test('v4 save: no result at all quarantines the connection, so the next call opens a fresh one', async () => {
+  const conn = v4Conn({ saveResult: 'never' });
+  const pb = v4Pb(conn);
+  let opened = 0;
+  pb._getConn = async () => { if (!pb._conn) { opened++; pb._conn = conn; } return pb._conn; };
+  await pb._getConn();
+  const e = await failed(pb.save('src', 'Sweep'));
+  assert.equal(e.device.state, 'maybe-saved');
+  assert.equal(conn.closed, true, 'closed before the error reached the caller');
+  assert.equal(pb._conn, null);
+  await pb._getConn();
+  assert.equal(opened, 2);
 });
 
 test('v4 save: a withheld activate reports it IS saved, without v3\'s boot-pointer claim', async () => {
