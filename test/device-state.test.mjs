@@ -588,7 +588,10 @@ test('v4 save: saveProgramSourceFile:false is a refused save, reported as runnin
   const e = await failed(v4Pb(v4Conn({ saveResult: false })).save('src', 'Sweep'));
   assert.equal(e.device.state, 'running-unsaved');
   assert.match(e.message, /reported that the save failed \(saveProgramSourceFile: false\)/);
-  assert.match(e.message, /nothing reached flash/);
+  assert.match(e.message, /the device reported that the save failed/);
+  assert.match(e.message, /re-save over an existing id, the state of the earlier copy is unknown/);
+  assert.match(e.message, /`pbz list --host='fake-host'` shows what is there/);
+  assert.doesNotMatch(e.message, /nothing reached flash/, 'every chunk was acked; that is not known');
   assert.doesNotMatch(e.message, /IS saved/);
 });
 
